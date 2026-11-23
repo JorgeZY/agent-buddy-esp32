@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2200" height="1500" viewBox="0 0 2200 1500" role="img">
+<title>微雪2.8寸板雷达电源DPDT开关六端子接线详图</title>
+<desc>功能接线图，非实物排针位置。按接口编号、丝印、极性及实物版本核对后连接。未经实机验证。</desc>
+<metadata>{&quot;board&quot;: &quot;Waveshare ESP32-S3-Touch-LCD-2.8, SKU 27690, no B/C suffix&quot;, &quot;basis&quot;: &quot;current official external-interface table and published schematic, not physically tested&quot;, &quot;interfaces&quot;: {&quot;J1_system_battery&quot;: {&quot;1&quot;: &quot;protected 1S battery P+&quot;, &quot;2&quot;: &quot;P-/GND&quot;}, &quot;J6_UART&quot;: {&quot;1&quot;: &quot;RXD/GPIO44 &lt;- radar TX via 1k&quot;, &quot;2&quot;: &quot;TXD/GPIO43 -&gt; radar RX via 1k&quot;, &quot;3&quot;: &quot;3V3, NC&quot;, &quot;4&quot;: &quot;GND&quot;}, &quot;J8&quot;: {&quot;2&quot;: &quot;USB VBus -&gt; S1.1&quot;, &quot;1_or_5&quot;: &quot;GND&quot;}, &quot;J9_speaker&quot;: {&quot;1&quot;: &quot;VOLN/L- -&gt; speaker -&quot;, &quot;2&quot;: &quot;VOLP/L+ -&gt; speaker +&quot;, &quot;3&quot;: &quot;VORP/R+, NC&quot;, &quot;4&quot;: &quot;VORN/R-, NC&quot;}, &quot;J7_RTC&quot;: &quot;NC; do not connect the system battery here&quot;}, &quot;selector&quot;: {&quot;type&quot;: &quot;DPDT ON-OFF-ON, break-before-make; logical terminal numbering, verify continuity&quot;, &quot;1&quot;: &quot;USB VBus from J8.2&quot;, &quot;2&quot;: &quot;radar VCC/5V&quot;, &quot;3&quot;: &quot;boost OUT+&quot;, &quot;4&quot;: &quot;NC&quot;, &quot;5&quot;: &quot;protected battery P+ (same net as J1.1)&quot;, &quot;6&quot;: &quot;boost IN+&quot;, &quot;USB&quot;: [[2, 1], [5, 4]], &quot;OFF&quot;: [], &quot;BAT&quot;: [[2, 3], [5, 6]]}, &quot;power&quot;: {&quot;battery&quot;: &quot;1S Li-ion/LiPo, 3.7V nominal, 4.2V full, with protection&quot;, &quot;charging&quot;: &quot;published schematic R7=82k; ETA6098 datasheet maps 82k to 2A; verify actual board and cell charge rating&quot;, &quot;boost&quot;: &quot;fixed 5V, continuous &gt;=0.5A at 1S input, preferably UVLO; IN-/OUT- to common GND&quot;, &quot;USB&quot;: &quot;regulated 5V supply; 3A capacity recommended for charge plus system/radar load&quot;, &quot;forbidden&quot;: &quot;do not connect boost OUT+ back to board BAT, VBus or 3V3&quot;}, &quot;firmware&quot;: {&quot;radar&quot;: &quot;separate UART: RX=44 TX=43 baud=256000 8N1; logs over native USB&quot;, &quot;published_power_pins&quot;: &quot;GPIO7 BAT_Control holds system on; GPIO6 Key_BAT reads PWR; confirm with board-version demo&quot;, &quot;audio&quot;: &quot;board PCM5101/APA2068 path, use left I2S channel for J9.1/2&quot;, &quot;display&quot;: &quot;240x320 portrait / 320x240 landscape; existing 480x272 UI needs re-layout&quot;, &quot;touch&quot;: &quot;V1 CST328, V2 CST3530; choose matching demo/driver&quot;}, &quot;sources&quot;: [&quot;https://docs.waveshare.com/ESP32-S3-Touch-LCD-2.8&quot;, &quot;https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-2.8/ESP32-S3-Touch-LCD-2.8.pdf&quot;, &quot;https://www.eta-semi.com/wp-content/uploads/2022/03/ETA6098_V1.1.pdf&quot;, &quot;https://www.hlktech.com/Goods-352.html&quot;]}</metadata>
+<rect width="2200" height="1500" fill="#F5F7F9"/>
+<text x="65" y="48" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="48" font-weight="700" fill="#1D2C3B">S1 六脚开关 · 每根线接到哪里</text>
+<text x="68" y="123" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#607285">双刀双掷 DPDT，ON-OFF-ON，先断后合。以下为逻辑端号，实际焊脚先测通断。</text>
+<rect x="785" y="291" width="690" height="690" rx="14" fill="#E6EBF0" stroke="none" stroke-width="2"/>
+<rect x="780" y="285" width="690" height="690" rx="14" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="808" y="309" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="31" font-weight="700" fill="#1D2C3B">两刀机械联动，电气独立</text>
+<text x="808" y="364" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="400" fill="#607285">2 和 5 是公共端；不要把 2 与 5 短接</text>
+<circle cx="890" cy="460" r="16" fill="#CC5544"/>
+<text x="930" y="437" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="42" font-weight="700" fill="#CC5544">1</text>
+<text x="85" y="393" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#CC5544">主板 J8.2 VBus（USB 5V）</text>
+<polyline points="85,460 874,460" fill="none" stroke="#CC5544" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="874.0,460.0 861.4,466.1 861.4,453.9" fill="#CC5544"/>
+<circle cx="890" cy="650" r="16" fill="#CC5544"/>
+<text x="930" y="627" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="42" font-weight="700" fill="#CC5544">2</text>
+<text x="85" y="583" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#CC5544">LD2450 的 VCC / 5V</text>
+<polyline points="874,650 85,650" fill="none" stroke="#CC5544" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="85.0,650.0 97.6,643.9 97.6,656.1" fill="#CC5544"/>
+<circle cx="890" cy="840" r="16" fill="#CC5544"/>
+<text x="930" y="817" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="42" font-weight="700" fill="#CC5544">3</text>
+<text x="85" y="773" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#CC5544">升压模块 OUT+（5V）</text>
+<polyline points="85,840 874,840" fill="none" stroke="#CC5544" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="874.0,840.0 861.4,846.1 861.4,833.9" fill="#CC5544"/>
+<circle cx="1360" cy="460" r="16" fill="#607285"/>
+<text x="1310" y="437" dominant-baseline="text-before-edge" text-anchor="end" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="42" font-weight="700" fill="#607285">4</text>
+<text x="1520" y="393" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#607285">悬空，不接任何线</text>
+<polyline points="1376,460 2110,460" fill="none" stroke="#607285" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="2110.0,460.0 2097.4,466.1 2097.4,453.9" fill="#607285"/>
+<circle cx="1360" cy="650" r="16" fill="#AD7415"/>
+<text x="1310" y="627" dominant-baseline="text-before-edge" text-anchor="end" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="42" font-weight="700" fill="#AD7415">5</text>
+<text x="1520" y="583" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#AD7415">保护电池 P+（同 J1.1）</text>
+<polyline points="2110,650 1376,650" fill="none" stroke="#AD7415" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="1376.0,650.0 1388.6,643.9 1388.6,656.1" fill="#AD7415"/>
+<circle cx="1360" cy="840" r="16" fill="#AD7415"/>
+<text x="1310" y="817" dominant-baseline="text-before-edge" text-anchor="end" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="42" font-weight="700" fill="#AD7415">6</text>
+<text x="1520" y="773" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#AD7415">升压模块 IN+</text>
+<polyline points="1376,840 2110,840" fill="none" stroke="#AD7415" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="2110.0,840.0 2097.4,846.1 2097.4,833.9" fill="#AD7415"/>
+<text x="1125" y="573" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#607285">不画固定跳线</text>
+<text x="1125" y="711" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="400" fill="#607285">连接由开关内部触点完成</text>
+<rect x="65" y="1040" width="2070" height="294" rx="12" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="95" y="1066" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#1D2C3B">模式</text>
+<text x="435" y="1066" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#1D2C3B">第一刀（供雷达）</text>
+<text x="1100" y="1066" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#1D2C3B">第二刀（给升压模块输入）</text>
+<text x="95" y="1130" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#CC5544">USB</text>
+<text x="435" y="1130" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="400" fill="#1D2C3B">2 接 1：雷达用 USB 5V</text>
+<text x="1100" y="1130" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="400" fill="#1D2C3B">5 接 4：4 悬空，升压无输入</text>
+<text x="95" y="1195" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#607285">OFF</text>
+<text x="435" y="1195" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="400" fill="#1D2C3B">2 与 1/3 均断开</text>
+<text x="1100" y="1195" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="400" fill="#1D2C3B">5 与 4/6 均断开</text>
+<text x="95" y="1260" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#AD7415">BAT</text>
+<text x="435" y="1260" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="400" fill="#1D2C3B">2 接 3：雷达用升压 5V</text>
+<text x="1100" y="1260" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="400" fill="#1D2C3B">5 接 6：电池给升压模块供电</text>
+<text x="68" y="1380" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="400" fill="#1D2C3B">GND 永远共地，不经过开关。插 USB 充电时选 USB 档，关机收纳时选 OFF 档。</text>
+<text x="68" y="1433" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#607285">拨杆朝向不等于通断关系：使用万用表确认公共端和三档状态，再按逻辑端号贴标接线。</text>
+</svg>

@@ -1,0 +1,66 @@
+param(
+    [string]$ArduinoCli,
+    [switch]$UseProjectToolchain
+)
+
+$ErrorActionPreference = 'Stop'
+$project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$arduino = Join-Path $project '.tools/arduino'
+if (!$ArduinoCli) {
+    $ArduinoCli = Join-Path $arduino 'bin/arduino-cli.exe'
+    $UseProjectToolchain = $true
+}
+if ($UseProjectToolchain) {
+    $env:ARDUINO_DIRECTORIES_DATA = Join-Path $arduino 'data'
+    $env:ARDUINO_DIRECTORIES_DOWNLOADS = Join-Path $arduino 'staging'
+    $env:ARDUINO_DIRECTORIES_USER = Join-Path $arduino 'user'
+}
+
+$deps = Join-Path $project 'simulator/build/_deps'
+if (!(Test-Path (Join-Path $deps 'lvgl-src/src/lvgl.h')) -or
+    !(Test-Path (Join-Path $deps 'cjson-src/cJSON.h'))) {
+    throw 'Build the simulator once to fetch the pinned LVGL and cJSON sources.'
+}
+
+$staging = Join-Path $arduino 'desk-source'
+$sketch = Join-Path $staging 'agent_desk_device'
+$source = Join-Path $sketch 'src'
+$libraries = Join-Path $staging 'libraries'
+$lvgl = Join-Path $libraries 'lvgl'
+$build = Join-Path $arduino 'desk-build'
+$binaries = Join-Path $arduino 'desk-binaries'
+New-Item -ItemType Directory -Path $source, $lvgl, $binaries -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/agent_desk_device.ino') -Destination $sketch -Force
+Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/lv_conf.h') -Destination $libraries -Force
+Copy-Item -LiteralPath (Join-Path $project 'simulator/lv_conf.h') -Destination (Join-Path $libraries 'agent_lv_conf_common.h') -Force
+foreach ($file in @('agent_model.c', 'agent_model.h', 'agent_ui.c', 'agent_ui.h', 'agent_theme.c', 'agent_theme.h',
+                    'demo_source.c', 'demo_source.h', 'live_source.c', 'live_source.h', 'pixel_animation.c',
+                    'pixel_animation.h', 'pixel_robot.h', 'utf8.c', 'utf8.h')) {
+    Copy-Item -LiteralPath (Join-Path $project "simulator/src/$file") -Destination $source -Force
+}
+foreach ($file in @('agent_font_16.c', 'agent_font_24.c', 'agent_pixel.c')) {
+    Copy-Item -LiteralPath (Join-Path $project "simulator/fonts/$file") -Destination $source -Force
+}
+foreach ($file in @('cJSON.c', 'cJSON.h')) {
+    Copy-Item -LiteralPath (Join-Path $deps "cjson-src/$file") -Destination $source -Force
+}
+foreach ($file in @('src', 'lvgl.h', 'lv_version.h', 'library.properties')) {
+    Copy-Item -LiteralPath (Join-Path $deps "lvgl-src/$file") -Destination $lvgl -Recurse -Force
+}
+
+$board = (Get-Content (Join-Path $project 'firmware/manifest.json') -Raw | ConvertFrom-Json).fqbn
+$properties = @('--build-property', 'compiler.c.extra_flags=-DCJSON_NESTING_LIMIT=16 -DLV_LVGL_H_INCLUDE_SIMPLE',
+                '--build-property', 'compiler.cpp.extra_flags=-DLV_LVGL_H_INCLUDE_SIMPLE')
+$compiler = Join-Path $arduino 'selected/esp-x32'
+$sdk = Join-Path $arduino 'selected/esp32s3-libs'
+if ($UseProjectToolchain -and (Test-Path (Join-Path $compiler '.archive-verified')) -and
+    (Test-Path (Join-Path $sdk '.archive-verified'))) {
+    $esptool = Join-Path $project 'bridge/.venv/Scripts'
+    $properties += @('--build-property', "runtime.tools.esp-x32.path=$compiler",
+                     '--build-property', "runtime.tools.esp32s3-libs.path=$sdk",
+                     '--build-property', "runtime.tools.esptool_py.path=$esptool")
+}
+
+& $ArduinoCli compile --fqbn $board --jobs 8 --library $lvgl --build-path $build --output-dir $binaries @properties $sketch
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Output $binaries

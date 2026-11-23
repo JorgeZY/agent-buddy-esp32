@@ -1,0 +1,77 @@
+{
+  "board": "Waveshare ESP32-S3-Touch-LCD-2.8, SKU 27690, no B/C suffix",
+  "basis": "current official external-interface table and published schematic, not physically tested",
+  "interfaces": {
+    "J1_system_battery": {
+      "1": "protected 1S battery P+",
+      "2": "P-/GND"
+    },
+    "J6_UART": {
+      "1": "RXD/GPIO44 <- radar TX via 1k",
+      "2": "TXD/GPIO43 -> radar RX via 1k",
+      "3": "3V3, NC",
+      "4": "GND"
+    },
+    "J8": {
+      "2": "USB VBus -> S1.1",
+      "1_or_5": "GND"
+    },
+    "J9_speaker": {
+      "1": "VOLN/L- -> speaker -",
+      "2": "VOLP/L+ -> speaker +",
+      "3": "VORP/R+, NC",
+      "4": "VORN/R-, NC"
+    },
+    "J7_RTC": "NC; do not connect the system battery here"
+  },
+  "selector": {
+    "type": "DPDT ON-OFF-ON, break-before-make; logical terminal numbering, verify continuity",
+    "1": "USB VBus from J8.2",
+    "2": "radar VCC/5V",
+    "3": "boost OUT+",
+    "4": "NC",
+    "5": "protected battery P+ (same net as J1.1)",
+    "6": "boost IN+",
+    "USB": [
+      [
+        2,
+        1
+      ],
+      [
+        5,
+        4
+      ]
+    ],
+    "OFF": [],
+    "BAT": [
+      [
+        2,
+        3
+      ],
+      [
+        5,
+        6
+      ]
+    ]
+  },
+  "power": {
+    "battery": "1S Li-ion/LiPo, 3.7V nominal, 4.2V full, with protection",
+    "charging": "published schematic R7=82k; ETA6098 datasheet maps 82k to 2A; verify actual board and cell charge rating",
+    "boost": "fixed 5V, continuous >=0.5A at 1S input, preferably UVLO; IN-/OUT- to common GND",
+    "USB": "regulated 5V supply; 3A capacity recommended for charge plus system/radar load",
+    "forbidden": "do not connect boost OUT+ back to board BAT, VBus or 3V3"
+  },
+  "firmware": {
+    "radar": "separate UART: RX=44 TX=43 baud=256000 8N1; logs over native USB",
+    "published_power_pins": "GPIO7 BAT_Control holds system on; GPIO6 Key_BAT reads PWR; confirm with board-version demo",
+    "audio": "board PCM5101/APA2068 path, use left I2S channel for J9.1/2",
+    "display": "240x320 portrait / 320x240 landscape; existing 480x272 UI needs re-layout",
+    "touch": "V1 CST328, V2 CST3530; choose matching demo/driver"
+  },
+  "sources": [
+    "https://docs.waveshare.com/ESP32-S3-Touch-LCD-2.8",
+    "https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-2.8/ESP32-S3-Touch-LCD-2.8.pdf",
+    "https://www.eta-semi.com/wp-content/uploads/2022/03/ETA6098_V1.1.pdf",
+    "https://www.hlktech.com/Goods-352.html"
+  ]
+}

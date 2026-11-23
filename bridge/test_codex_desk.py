@@ -1,0 +1,236 @@
+import json
+from io import StringIO
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from codex_desk import (ACTIVE_STALE_AFTER, CodexFollower, CodexStatus, DISCOVERY_MAX_AGE, PUBLISH_INTERVAL,
+                        RolloutTail, discover_rollouts, follow)
+from desk_bridge import DeskStore
+
+
+CHAT = "11111111-2222-4333-8444-555555555555"
+SECOND_CHAT = "22222222-2222-4333-8444-555555555555"
+META = {"type": "session_meta", "payload": {"id": CHAT, "cwd": r"E:\private\agent-buddy-esp32"}}
+
+
+def record(kind, subtype, **fields):
+    return {"type": kind, "payload": {"type": subtype, **fields}}
+
+
+def metadata(chat, source):
+    return {"type": "session_meta", "payload": {**META["payload"], "id": chat, "source": source}}
+
+
+def write_records(path, records, mode="w"):
+    with path.open(mode, encoding="utf-8") as stream:
+        for item in records:
+            stream.write(json.dumps(item) + "\n")
+
+
+class CodexDeskTests(unittest.TestCase):
+    def test_discovery_selects_recent_interactive_rollouts_and_sees_new_sessions(self):
+        with TemporaryDirectory() as temp:
+            sessions = Path(temp) / "sessions"
+            now = time.time()
+
+            def create(day, chat, source, age):
+                path = sessions / "2026" / "11" / day / f"rollout-2026-11-{day}T12-00-00-{chat}.jsonl"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_records(path, [metadata(chat, source)])
+                os.utime(path, (now - age, now - age))
+                return path
+
+            create("21", CHAT, "vscode", 120)
+            first = create("22", CHAT, "vscode", 60)
+            create("22", "33333333-2222-4333-8444-555555555555", "cli", DISCOVERY_MAX_AGE + 1)
+            create("22", "44444444-2222-4333-8444-555555555555", {"subagent": "review"}, 1)
+            create("22", "55555555-2222-4333-8444-555555555555", "exec", 1)
+            self.assertEqual(discover_rollouts(sessions, now), {CHAT: first})
+
+            second = create("22", SECOND_CHAT, "cli", 1)
+            self.assertEqual(discover_rollouts(sessions, now), {CHAT: first, SECOND_CHAT: second})
+
+    def test_followers_keep_same_project_turns_and_timers_separate(self):
+        with TemporaryDirectory() as temp:
+            first = Path(temp) / "first.jsonl"
+            second = Path(temp) / "second.jsonl"
+            shared_turn = record("event_msg", "task_started", turn_id="turn-a")
+            write_records(first, [metadata(CHAT, "vscode"), shared_turn])
+            write_records(second, [metadata(SECOND_CHAT, "cli"), shared_turn,
+                                   record("response_item", "function_call", name="exec_command",
+                                          call_id="command", arguments='{"cmd":"Get-Location"}')])
+            followers = CodexFollower(first, CHAT), CodexFollower(second, SECOND_CHAT)
+            tick = 100.0
+            bank = DeskStore(clock=lambda: tick)
+
+            def publish(event):
+                bank.handle(event)
+                return True
+
+            with (patch("codex_desk.time.monotonic", side_effect=lambda: tick),
+                  patch("sys.stdout", new=StringIO())):
+                followers[0].poll(publish)
+                tick = 103.0
+                followers[1].poll(publish)
+                tick = 107.0
+                write_records(first, [record("event_msg", "task_complete", turn_id="turn-a")], "a")
+                followers[0].poll(publish)
+                followers[1].poll(publish)
+                tick = 112.0
+                finished, running = bank.snapshot()["sessions"][:2]
+
+            self.assertNotEqual(finished["session_id"], running["session_id"])
+            self.assertEqual(finished["project"], running["project"])
+            self.assertEqual((finished["state"], finished["elapsed_seconds"]), ("done", 7))
+            self.assertEqual((running["state"], running["elapsed_seconds"]), ("working", 9))
+            self.assertIn("Get-Location", running["detail"])
+
+    def test_projects_real_turn_lifecycle_into_bridge(self):
+        status = CodexStatus(CHAT)
+        bank = DeskStore()
+        status.read(META)
+        status.read(record("event_msg", "task_started", turn_id="turn-a"))
+        status.read(record("response_item", "function_call", call_id="tool-1",
+                           name="exec_command", arguments="private shell arguments"))
+        status.read(record("response_item", "custom_tool_call", call_id="tool-2",
+                           name="private tool schema name", input="private input"))
+        event = status.hook(*status.view())
+        data = json.dumps(event)
+        self.assertNotIn("private", data)
+        self.assertNotIn(CHAT, data)
+        self.assertEqual(event["project"], "agent-buddy-esp32")
+        bank.handle(event)
+        self.assertEqual(bank.snapshot()["sessions"][0]["state"], "working")
+        self.assertEqual(status.view(stale=True), ("SessionStale", "Tool"))
+        status.read(record("response_item", "custom_tool_call_output", call_id="tool-2",
+                           output="private command output"))
+        self.assertEqual(status.view(), ("PreToolUse", "PowerShell"))
+        status.read(record("response_item", "function_call_output", call_id="tool-1"))
+        bank.handle(status.hook(*status.view()))
+        self.assertEqual(bank.snapshot()["sessions"][0]["state"], "thinking")
+        status.read(record("event_msg", "task_complete", turn_id="different-turn"))
+        self.assertTrue(status.active)
+        status.read(record("event_msg", "task_complete", turn_id="turn-a",
+                           last_agent_message="private reply text"))
+        bank.handle(status.hook(*status.view()))
+        self.assertFalse(status.active)
+        self.assertEqual(bank.snapshot()["sessions"][0]["state"], "done")
+        self.assertEqual(status.view(stale=True), ("Stop", "Tool"))
+
+    def test_stale_active_rollout_still_gets_a_card(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "rollout.jsonl"
+            write_records(path, [META, record("event_msg", "task_started", turn_id="turn-a")])
+            old = time.time() - ACTIVE_STALE_AFTER - 1
+            os.utime(path, (old, old))
+            follower = CodexFollower(path, CHAT)
+            store = DeskStore()
+
+            def publish(event):
+                store.handle(event)
+                return True
+
+            with patch("sys.stdout", new=StringIO()):
+                follower.poll(publish)
+                stale = store.snapshot()["sessions"][0]
+                self.assertEqual((stale["project"], stale["state"], stale["action"]),
+                                 ("agent-buddy-esp32", "offline", "实时状态未知"))
+                self.assertIsNone(stale["elapsed_seconds"])
+                write_records(path, [record("event_msg", "task_started", turn_id="turn-b")], "a")
+                follower.poll(publish)
+                resumed = store.snapshot()["sessions"][0]
+                self.assertEqual(resumed["session_id"], stale["session_id"])
+                self.assertEqual((resumed["state"], resumed["elapsed_seconds"]), ("thinking", 0))
+
+    def test_tail_retains_partial_line_and_reopens_replaced_file(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "rollout.jsonl"
+            start = record("event_msg", "task_started", turn_id="turn-a")
+            source.write_bytes(json.dumps(META).encode() + b"\n" + json.dumps(start).encode())
+            tail = RolloutTail(source, CHAT)
+            self.assertTrue(tail.poll())
+            self.assertEqual(tail.status.view()[0], "SessionStart")
+            self.assertFalse(tail.poll())
+            with source.open("ab") as stream:
+                stream.write(b"\n")
+            self.assertTrue(tail.poll())
+            self.assertEqual(tail.status.view()[0], "UserPromptSubmit")
+            replacement = Path(temp) / "replacement.jsonl"
+            replacement.write_bytes(json.dumps(META).encode() + b"\n")
+            replacement.replace(source)
+            self.assertTrue(tail.poll())
+            self.assertEqual(tail.status.view()[0], "SessionStart")
+
+    def test_refuses_to_publish_other_threads(self):
+        status = CodexStatus(CHAT)
+        wrong = {"type": "session_meta", "payload": {"id": "another-chat", "cwd": "private"}}
+        with self.assertRaises(ValueError):
+            status.read(wrong)
+
+    def test_projects_literal_commands_and_ignores_other_tool_input(self):
+        status = CodexStatus(CHAT)
+        status.read(META)
+        status.read(record("event_msg", "task_started", turn_id="turn-a"))
+        status.read(record("response_item", "function_call", call_id="direct",
+                           name="exec_command", arguments=json.dumps({
+                               "cmd": "Get-ChildItem -Name",
+                               "env": {"PRIVATE_VALUE": "private environment"},
+                           })))
+        direct = status.hook(*status.view())
+        self.assertIn("Get-ChildItem -Name", direct["tool_preview"])
+        self.assertNotIn("private environment", json.dumps(direct))
+
+        script = ('''const quoted = "tools.exec_command({cmd:'private string'})";\n'''
+                  '''// tools.exec_command({cmd:'private comment'})\n'''
+                  '''await tools.exec_command({cmd:\x60Get-Location\\nWrite-Output "中文"\x60});''')
+        status.read(record("response_item", "custom_tool_call", name="exec",
+                           call_id="wrapper", input=script))
+        self.assertEqual(status.view(), ("PreToolUse", "PowerShell"))
+        wrapper = status.hook(*status.view())
+        self.assertIn('Get-Location\nWrite-Output "中文"', wrapper["tool_preview"])
+        self.assertNotIn("private", json.dumps(wrapper))
+        self.assertEqual(status.detail("PreToolUse")[0], "wrapper")
+
+        status.read(record("response_item", "custom_tool_call", name="exec",
+                           call_id="dynamic", input='await tools.exec_command({cmd:\x60echo $\u007bsecret}\x60})'))
+        self.assertNotIn("tool_preview", status.hook(*status.view()))
+        status.read(record("event_msg", "task_complete", turn_id="turn-a"))
+        self.assertIn("Get-Location", status.hook(*status.view())["tool_preview"])
+        status.read(record("event_msg", "task_started", turn_id="turn-b"))
+        self.assertNotIn("tool_preview", status.hook(*status.view()))
+
+    def test_completion_is_republished_when_bridge_restarts(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "rollout.jsonl"
+            complete = [META, record("event_msg", "task_started", turn_id="turn-a"),
+                        record("response_item", "function_call", name="exec_command",
+                               call_id="rapid-command", arguments='{"cmd":"Get-Location"}'),
+                        record("response_item", "function_call_output", call_id="rapid-command"),
+                        record("event_msg", "task_complete", turn_id="turn-a")]
+            source.write_text("".join(json.dumps(item) + "\n" for item in complete), encoding="utf-8")
+            bridges = [DeskStore(), DeskStore()]
+            recipients = iter(bridges)
+
+            def deliver(_opener, _port, event):
+                # Ctrl-C shutdown is out of scope for the restart projection.
+                if event["hook_event_name"] != "SessionEnd":
+                    next(recipients).handle(event)
+                return True
+
+            with (patch("codex_desk.send", side_effect=deliver),
+                  patch("codex_desk.time.monotonic", side_effect=(100, 101 + PUBLISH_INTERVAL)),
+                  patch("codex_desk.time.sleep", side_effect=(None, KeyboardInterrupt())),
+                  patch("sys.stdout", new=StringIO())):
+                follow(source, CHAT, 47824)
+            for bridge in bridges:
+                session = bridge.snapshot()["sessions"][0]
+                self.assertEqual(session["state"], "done")
+                self.assertEqual(session["detail"], "Get-Location")
+
+
+if __name__ == "__main__":
+    unittest.main()

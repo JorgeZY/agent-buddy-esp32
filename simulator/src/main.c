@@ -1,0 +1,181 @@
+#include "agent_ui.h"
+#include "demo_source.h"
+#include "live_source.h"
+#include "platform.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+typedef struct {
+    agent_model_t model;
+    demo_source_t source;
+    live_source_t live_source;
+    const char *live_path;
+    char live_error[512];
+    agent_ui_t *ui;
+} application_t;
+static uint64_t tick_origin;
+static uint32_t tick_ms(void) { return (uint32_t)(agent_platform_now_ms() - tick_origin); }
+static uint64_t wall_ms(void) {
+    struct timespec value;
+    timespec_get(&value, TIME_UTC);
+    return (uint64_t)value.tv_sec * 1000 + (uint64_t)value.tv_nsec / 1000000;
+}
+
+static void poll_live(application_t *app, uint64_t now)
+{
+    char error[sizeof(app->live_error)];
+    uint64_t previous_generation = app->live_source.generated_at_ms;
+    live_source_tick(&app->live_source, &app->model, app->live_path, now,
+                     wall_ms(), error, sizeof(error));
+    if (error[0]) {
+        if (strcmp(error, app->live_error)) {
+            fprintf(stderr, "Live source: %s\n", error);
+            snprintf(app->live_error, sizeof(app->live_error), "%s", error);
+        }
+    } else if (app->live_error[0] && app->live_source.has_snapshot &&
+               !app->live_source.stale &&
+               app->live_source.generated_at_ms != previous_generation) {
+        /* Throttled polls also return no error; only a new accepted snapshot
+         * confirms recovery from an invalid or unavailable source. */
+        fputs("Live source recovered.\n", stderr);
+        app->live_error[0] = '\0';
+    }
+}
+
+static void keyboard(int key, void *context)
+{
+    application_t *app = context;
+    uint64_t now = agent_platform_now_ms();
+    if (!app->live_path && key >= '1' && key <= '7')
+        demo_source_set_state(&app->source, &app->model, (agent_state_t)(key - '1'), now);
+    else if (!app->live_path && key == ' ') demo_source_play(&app->source, !app->source.playing, now);
+    else if (key == 27) agent_ui_details(app->ui, false);
+    else if (key == 'd') agent_ui_details(app->ui, !agent_ui_details_visible(app->ui));
+}
+
+static void usage(const char *name)
+{
+    printf("Usage: %s [--scale 1|2] [--auto] [--state STATE] [--session N]\n"
+           "       [--headless] [--snapshot FILE.ppm] [--details] [--duration SECONDS]\n"
+           "       [--fixture FILE.json | --live-file SNAPSHOT.json]\n"
+           "       [--animation-frame N] (headless demo snapshot only)\n"
+           "States (keys 1-7): thinking working waiting done error idle offline\n"
+           "Space: play/pause demo; D: details; Esc: close details.\n", name);
+}
+
+static bool number(const char *text, unsigned long minimum, unsigned long maximum, unsigned long *out)
+{
+    char *end;
+    errno = 0;
+    unsigned long value = strtoul(text, &end, 10);
+    if (errno || !*text || *end || text[0] == '-' || value < minimum || value > maximum) return false;
+    *out = value;
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    bool headless = false, autoplay = false, details = false, override_state = false;
+    unsigned long scale = 2, duration = 0, session = 1, animation_frame = 0;
+    bool fixed_animation = false;
+    const char *snapshot = NULL, *fixture = AGENT_DEFAULT_FIXTURE, *live_path = NULL;
+    bool custom_fixture = false;
+    agent_state_t state = AGENT_WORKING;
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) { usage(argv[0]); return 0; }
+        if (!strcmp(arg, "--headless")) headless = true;
+        else if (!strcmp(arg, "--auto")) autoplay = true;
+        else if (!strcmp(arg, "--details")) details = true;
+        else if (i + 1 < argc && !strcmp(arg, "--snapshot")) snapshot = argv[++i];
+        else if (i + 1 < argc && !strcmp(arg, "--fixture")) { fixture = argv[++i]; custom_fixture = true; }
+        else if (i + 1 < argc && !strcmp(arg, "--live-file")) live_path = argv[++i];
+        else if (i + 1 < argc && !strcmp(arg, "--scale") && number(argv[i+1], 1, 2, &scale)) ++i;
+        else if (i + 1 < argc && !strcmp(arg, "--session") && number(argv[i+1], 1, AGENT_SESSION_LIMIT, &session)) ++i;
+        else if (i + 1 < argc && !strcmp(arg, "--animation-frame") && number(argv[i+1], 0, 1000000, &animation_frame)) {
+            ++i; fixed_animation = true;
+        }
+        else if (i + 1 < argc && !strcmp(arg, "--duration") && number(argv[i+1], 1, 86400, &duration)) ++i;
+        else if (i + 1 < argc && !strcmp(arg, "--state") && agent_state_parse(argv[i+1], &state)) {
+            override_state = true; ++i;
+        } else { fprintf(stderr, "Invalid or incomplete option: %s\n", arg); usage(argv[0]); return 2; }
+    }
+    if (headless && !snapshot && !duration) {
+        fprintf(stderr, "--headless needs --snapshot FILE.ppm or --duration SECONDS\n"); return 2;
+    }
+    if (live_path && (custom_fixture || autoplay || override_state)) {
+        fprintf(stderr, "--live-file cannot be combined with demo fixture/state/auto options\n"); return 2;
+    }
+    if (fixed_animation && (!headless || !snapshot || duration || live_path)) {
+        fprintf(stderr, "--animation-frame requires a single headless demo snapshot\n"); return 2;
+    }
+    application_t app = {0};
+    char error[512];
+    tick_origin = agent_platform_now_ms();
+    app.live_path = live_path;
+    if (live_path) {
+        live_source_init(&app.live_source, &app.model, tick_origin);
+        poll_live(&app, tick_origin);
+    } else if (!demo_source_load(&app.model, fixture, tick_origin, error, sizeof(error))) {
+        fprintf(stderr, "%s\n", error); return 2;
+    }
+    size_t count = agent_model_session_count(&app.model);
+    if (session > count) {
+        fprintf(stderr, "Session %lu is outside the loaded range of 1 to %u.\n", session, (unsigned)count);
+        return 2;
+    }
+    app.model.selected = session - 1;
+    demo_source_init(&app.source, &app.model, tick_origin);
+    if (override_state) demo_source_set_state(&app.source, &app.model, state, tick_origin);
+    demo_source_play(&app.source, autoplay, tick_origin);
+    lv_init();
+    lv_tick_set_cb(tick_ms);
+    agent_platform_t *platform = agent_platform_create(headless, (unsigned)scale);
+    if (!platform) { lv_deinit(); return 1; }
+    app.ui = agent_ui_create(lv_screen_active(), &app.model);
+    if (!app.ui) { agent_platform_destroy(platform); lv_deinit(); return 1; }
+    agent_ui_details(app.ui, details);
+    printf("LVGL %d.%d.%d | %dx%d | %s | Codex + Claude | JC4827W543C target\n", LVGL_VERSION_MAJOR,
+        LVGL_VERSION_MINOR, LVGL_VERSION_PATCH, AGENT_WIDTH, AGENT_HEIGHT,
+        live_path ? "live CLI events" : "demo");
+    fflush(stdout);
+    uint64_t started = agent_platform_now_ms(), next_ui = 0, next_metrics = started + 30000;
+    do {
+        if (!agent_platform_poll(platform, keyboard, &app)) break;
+        uint64_t now = agent_platform_now_ms();
+        if (live_path)
+            poll_live(&app, now);
+        else demo_source_tick(&app.source, &app.model, now);
+        if (now >= next_ui) {
+            agent_ui_update(app.ui, fixed_animation ? animation_frame * 180ULL : now, app.source.playing);
+            next_ui = now + 32;
+        }
+        lv_timer_handler();
+        agent_platform_present(platform);
+        if (now >= next_metrics) {
+            lv_mem_monitor_t memory;
+            lv_mem_monitor(&memory);
+            printf("runtime=%llus lvgl_used=%zu lvgl_peak=%zu frag=%u%%\n",
+                (unsigned long long)((now - started) / 1000), memory.total_size - memory.free_size,
+                memory.max_used, memory.frag_pct);
+            fflush(stdout);
+            next_metrics = now + 30000;
+        }
+        if ((duration && now - started >= duration * 1000ULL) || (headless && !duration)) break;
+        agent_platform_delay(5);
+    } while (true);
+    int result = 0;
+    if (snapshot) {
+        agent_ui_update(app.ui, fixed_animation ? animation_frame * 180ULL : agent_platform_now_ms(), app.source.playing);
+        if (agent_platform_snapshot(platform, snapshot)) printf("Snapshot: %s (480x272 PPM)\n", snapshot);
+        else { fprintf(stderr, "Cannot write snapshot: %s\n", snapshot); result = 1; }
+    }
+    agent_ui_destroy(app.ui);
+    agent_platform_destroy(platform);
+    lv_deinit();
+    printf("Exited cleanly.\n");
+    return result;
+}

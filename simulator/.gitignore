@@ -1,0 +1,6 @@
+/build*/
+/.cache/
+/screenshots/
+/node_modules/
+/.tools/
+__pycache__/

@@ -1,0 +1,210 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1800" viewBox="0 0 2400 1800" role="img">
+<title>Agent Buddy 分体硬件建议接线图</title>
+<desc>ESP32-S3 N16R8 接微雪29318屏幕、LD2450雷达、MAX98357A功放和8欧喇叭。GPIO为建议配置，非实物排针位置，供电和数据电平分别标注。</desc>
+<metadata>{&quot;board&quot;: &quot;ESP32-S3-DevKitC-1 N16R8&quot;, &quot;screen&quot;: &quot;Waveshare 29318 ST7796S/FT6336U, 15P interface&quot;, &quot;screen_gpio&quot;: {&quot;SCLK&quot;: 12, &quot;MOSI&quot;: 11, &quot;LCD_CS&quot;: 10, &quot;LCD_D/C&quot;: 9, &quot;LCD_RST&quot;: 14, &quot;LCD_BL&quot;: 21, &quot;TP_SDA&quot;: 8, &quot;TP_SCL&quot;: 7, &quot;TP_INT&quot;: 16, &quot;TP_RST&quot;: 15}, &quot;radar_gpio&quot;: {&quot;RADAR_TX_to_MCU_RX&quot;: 18, &quot;RADAR_RX_from_MCU_TX&quot;: 17}, &quot;amplifier_gpio&quot;: {&quot;BCLK&quot;: 4, &quot;LRC / LRCLK&quot;: 5, &quot;DIN&quot;: 6, &quot;SD / EN&quot;: 2}, &quot;power&quot;: {&quot;5V&quot;: [&quot;ESP32 5V&quot;, &quot;LD2450 VCC&quot;, &quot;MAX98357A VIN&quot;, &quot;3.3V regulator IN&quot;], &quot;external_3V3&quot;: [&quot;LCD VCC&quot;, &quot;LCD SD_CS (unused TF deselect)&quot;], &quot;GND&quot;: [&quot;all module GNDs&quot;], &quot;LCD_3V3&quot;: &quot;NC&quot;, &quot;LCD_MISO&quot;: &quot;NC&quot;, &quot;MAX_GAIN&quot;: &quot;NC&quot;}, &quot;status&quot;: &quot;proposed assignment, not yet hardware tested; firmware changes required&quot;, &quot;sources&quot;: [&quot;https://www.waveshare.com/wiki/3.5inch_Capacitive_Touch_LCD&quot;, &quot;https://files.waveshare.com/wiki/3.5inch%20Capacitive%20Touch%20LCD/3.5inch_Capacitive_Touch_LCD_Schematic.pdf&quot;, &quot;https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/&quot;, &quot;https://www.hlktech.com/Goods-352.html&quot;, &quot;https://learn.adafruit.com/adafruit-max98357-i2s-class-d-mono-amp/pinouts&quot;]}</metadata>
+<rect width="2400" height="1800" fill="#F5F7F9"/>
+<text x="65" y="48" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="49" font-weight="700" fill="#1D2C3B">Agent Buddy · 分体硬件接线图</text>
+<text x="67" y="116" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="400" fill="#607285">ESP32-S3 N16R8  +  微雪 3.5″ ST7796S / FT6336U  +  LD2450  +  MAX98357A</text>
+<rect x="1835" y="48" width="495" height="48" rx="8" fill="#FFF0CB" stroke="none" stroke-width="2"/>
+<text x="2082" y="59" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="400" fill="#855400">建议引脚分配 · 尚未实机验证</text>
+<text x="68" y="165" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">按模块丝印和 GPIO 编号接线；图中端口位置不是实物排针顺序。</text>
+<polyline points="70,229 118,229" fill="none" stroke="#2466C1" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<text x="132" y="213" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">屏幕 SPI</text>
+<polyline points="380,229 428,229" fill="none" stroke="#8252B9" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<text x="442" y="213" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">触摸 I²C</text>
+<polyline points="690,229 738,229" fill="none" stroke="#208161" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<text x="752" y="213" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">雷达 UART</text>
+<polyline points="1000,229 1048,229" fill="none" stroke="#168898" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<text x="1062" y="213" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">音频 / 使能</text>
+<polyline points="1340,229 1388,229" fill="none" stroke="#D44B45" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<text x="1402" y="213" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">+5V</text>
+<polyline points="1560,229 1608,229" fill="none" stroke="#B4750E" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<text x="1622" y="213" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">+3.3V</text>
+<polyline points="1810,229 1858,229" fill="none" stroke="#556372" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<text x="1872" y="213" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#1D2C3B">GND 共地</text>
+<rect x="70" y="296" width="545" height="865" rx="14" fill="#E6EBF0" stroke="none" stroke-width="2"/>
+<rect x="65" y="290" width="545" height="865" rx="14" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="93" y="314" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="34" font-weight="700" fill="#1D2C3B">3.5″ 电容触摸屏模块</text>
+<text x="93" y="365" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="400" fill="#607285">Waveshare 29318 · 15P 配套线</text>
+<rect x="1055" y="296" width="400" height="865" rx="14" fill="#E6EBF0" stroke="none" stroke-width="2"/>
+<rect x="1050" y="290" width="400" height="865" rx="14" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="1078" y="314" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="34" font-weight="700" fill="#1D2C3B">ESP32-S3</text>
+<text x="1078" y="365" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="400" fill="#607285">DevKitC-1 · N16R8</text>
+<rect x="1845" y="296" width="490" height="315" rx="14" fill="#E6EBF0" stroke="none" stroke-width="2"/>
+<rect x="1840" y="290" width="490" height="315" rx="14" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="1868" y="314" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="34" font-weight="700" fill="#1D2C3B">HLK-LD2450 雷达</text>
+<text x="1868" y="365" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="400" fill="#607285">5V 供电 · 串口电平 3.3V</text>
+<rect x="1845" y="656" width="490" height="385" rx="14" fill="#E6EBF0" stroke="none" stroke-width="2"/>
+<rect x="1840" y="650" width="490" height="385" rx="14" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="1868" y="674" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="34" font-weight="700" fill="#1D2C3B">MAX98357A 功放</text>
+<text x="1868" y="725" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="400" fill="#607285">5V 供电 · I²S 数字输入</text>
+<rect x="95" y="412" width="310" height="60" rx="5" fill="#1B2D3E" stroke="none" stroke-width="2"/>
+<text x="250" y="424" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#BCE9DA">480 × 320 横屏</text>
+<text x="430" y="428" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="700" fill="#2466C1">SPI</text>
+<circle cx="610" cy="515" r="6" fill="#2466C1"/>
+<text x="590" y="500" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">SCLK</text>
+<circle cx="1050" cy="515" r="6" fill="#2466C1"/>
+<text x="1070" y="500" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">GPIO12</text>
+<polyline points="1050,515 610,515" fill="none" stroke="#2466C1" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,515.0 621.7,509.3 621.7,520.7" fill="#2466C1"/>
+<circle cx="610" cy="557" r="6" fill="#2466C1"/>
+<text x="590" y="542" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">MOSI</text>
+<circle cx="1050" cy="557" r="6" fill="#2466C1"/>
+<text x="1070" y="542" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">GPIO11</text>
+<polyline points="1050,557 610,557" fill="none" stroke="#2466C1" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,557.0 621.7,551.3 621.7,562.7" fill="#2466C1"/>
+<circle cx="610" cy="599" r="6" fill="#2466C1"/>
+<text x="590" y="584" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">LCD_CS</text>
+<circle cx="1050" cy="599" r="6" fill="#2466C1"/>
+<text x="1070" y="584" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">GPIO10</text>
+<polyline points="1050,599 610,599" fill="none" stroke="#2466C1" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,599.0 621.7,593.3 621.7,604.7" fill="#2466C1"/>
+<circle cx="610" cy="641" r="6" fill="#2466C1"/>
+<text x="590" y="626" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">LCD_D/C</text>
+<circle cx="1050" cy="641" r="6" fill="#2466C1"/>
+<text x="1070" y="626" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">GPIO9</text>
+<polyline points="1050,641 610,641" fill="none" stroke="#2466C1" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,641.0 621.7,635.3 621.7,646.7" fill="#2466C1"/>
+<circle cx="610" cy="683" r="6" fill="#2466C1"/>
+<text x="590" y="668" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">LCD_RST</text>
+<circle cx="1050" cy="683" r="6" fill="#2466C1"/>
+<text x="1070" y="668" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">GPIO14</text>
+<polyline points="1050,683 610,683" fill="none" stroke="#2466C1" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,683.0 621.7,677.3 621.7,688.7" fill="#2466C1"/>
+<circle cx="610" cy="725" r="6" fill="#2466C1"/>
+<text x="590" y="710" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">LCD_BL</text>
+<circle cx="1050" cy="725" r="6" fill="#2466C1"/>
+<text x="1070" y="710" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#2466C1">GPIO21</text>
+<polyline points="1050,725 610,725" fill="none" stroke="#2466C1" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,725.0 621.7,719.3 621.7,730.7" fill="#2466C1"/>
+<polyline points="95,779 576,779" fill="none" stroke="#CAD5DF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+<text x="95" y="789" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" fill="#8252B9">FT6336U 触摸</text>
+<circle cx="610" cy="827" r="6" fill="#8252B9"/>
+<text x="590" y="812" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">TP_SDA</text>
+<circle cx="1050" cy="827" r="6" fill="#8252B9"/>
+<text x="1070" y="812" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">GPIO8</text>
+<polyline points="1050,827 610,827" fill="none" stroke="#8252B9" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,827.0 621.7,821.3 621.7,832.7" fill="#8252B9"/>
+<polygon points="1050.0,827.0 1038.3,832.7 1038.3,821.3" fill="#8252B9"/>
+<circle cx="610" cy="869" r="6" fill="#8252B9"/>
+<text x="590" y="854" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">TP_SCL</text>
+<circle cx="1050" cy="869" r="6" fill="#8252B9"/>
+<text x="1070" y="854" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">GPIO7</text>
+<polyline points="1050,869 610,869" fill="none" stroke="#8252B9" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,869.0 621.7,863.3 621.7,874.7" fill="#8252B9"/>
+<polygon points="1050.0,869.0 1038.3,874.7 1038.3,863.3" fill="#8252B9"/>
+<circle cx="610" cy="911" r="6" fill="#8252B9"/>
+<text x="590" y="896" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">TP_INT</text>
+<circle cx="1050" cy="911" r="6" fill="#8252B9"/>
+<text x="1070" y="896" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">GPIO16</text>
+<polyline points="610,911 1050,911" fill="none" stroke="#8252B9" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1050.0,911.0 1038.3,916.7 1038.3,905.3" fill="#8252B9"/>
+<circle cx="610" cy="953" r="6" fill="#8252B9"/>
+<text x="590" y="938" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">TP_RST</text>
+<circle cx="1050" cy="953" r="6" fill="#8252B9"/>
+<text x="1070" y="938" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#8252B9">GPIO15</text>
+<polyline points="1050,953 610,953" fill="none" stroke="#8252B9" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="610.0,953.0 621.7,947.3 621.7,958.7" fill="#8252B9"/>
+<text x="95" y="1010" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="400" fill="#607285">MISO、3V3：不接</text>
+<text x="95" y="1050" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="400" fill="#607285">SD_CS 接屏幕 VCC（本图不使用 TF 卡）</text>
+<text x="95" y="1096" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#B4750E">VCC → 外置 3.3V</text>
+<text x="380" y="1096" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#556372">GND → 公共地</text>
+<rect x="1207" y="627" width="86" height="126" rx="3" fill="#EAF0F5" stroke="#CAD5DF" stroke-width="2"/>
+<polyline points="1195,642 1205,642" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1295,642 1305,642" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1195,660 1205,660" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1295,660 1305,660" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1195,678 1205,678" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1295,678 1305,678" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1195,696 1205,696" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1295,696 1305,696" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1195,714 1205,714" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1295,714 1305,714" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1195,732 1205,732" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<polyline points="1295,732 1305,732" fill="none" stroke="#CAD5DF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<text x="1250" y="661" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="29" font-weight="700" fill="#607285">S3</text>
+<text x="1250" y="702" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#607285">Wi-Fi</text>
+<text x="1250" y="1017" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="22" font-weight="400" fill="#607285">16MB Flash / 8MB PSRAM</text>
+<text x="1250" y="1056" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" fill="#D44B45">5V → 外置 +5V</text>
+<text x="1250" y="1097" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="400" fill="#556372">GND → 公共地</text>
+<circle cx="1450" cy="460" r="6" fill="#208161"/>
+<text x="1430" y="445" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#208161">GPIO18</text>
+<circle cx="1840" cy="460" r="6" fill="#208161"/>
+<text x="1860" y="445" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#208161">TX</text>
+<polyline points="1840,460 1450,460" fill="none" stroke="#208161" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1450.0,460.0 1461.7,454.3 1461.7,465.7" fill="#208161"/>
+<circle cx="1450" cy="507" r="6" fill="#208161"/>
+<text x="1430" y="492" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#208161">GPIO17</text>
+<circle cx="1840" cy="507" r="6" fill="#208161"/>
+<text x="1860" y="492" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#208161">RX</text>
+<polyline points="1450,507 1840,507" fill="none" stroke="#208161" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1840.0,507.0 1828.3,512.7 1828.3,501.3" fill="#208161"/>
+<text x="1645" y="409" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="400" fill="#208161">UART1 · 256000 / 8N1</text>
+<text x="1870" y="556" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="700" fill="#D44B45">VCC → +5V</text>
+<text x="2070" y="556" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="700" fill="#556372">GND → 公共地</text>
+<circle cx="1450" cy="805" r="6" fill="#168898"/>
+<text x="1430" y="790" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">GPIO4</text>
+<circle cx="1840" cy="805" r="6" fill="#168898"/>
+<text x="1860" y="790" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">BCLK</text>
+<polyline points="1450,805 1840,805" fill="none" stroke="#168898" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1840.0,805.0 1828.3,810.7 1828.3,799.3" fill="#168898"/>
+<circle cx="1450" cy="850" r="6" fill="#168898"/>
+<text x="1430" y="835" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">GPIO5</text>
+<circle cx="1840" cy="850" r="6" fill="#168898"/>
+<text x="1860" y="835" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">LRC / LRCLK</text>
+<polyline points="1450,850 1840,850" fill="none" stroke="#168898" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1840.0,850.0 1828.3,855.7 1828.3,844.3" fill="#168898"/>
+<circle cx="1450" cy="895" r="6" fill="#168898"/>
+<text x="1430" y="880" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">GPIO6</text>
+<circle cx="1840" cy="895" r="6" fill="#168898"/>
+<text x="1860" y="880" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">DIN</text>
+<polyline points="1450,895 1840,895" fill="none" stroke="#168898" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1840.0,895.0 1828.3,900.7 1828.3,889.3" fill="#168898"/>
+<circle cx="1450" cy="940" r="6" fill="#168898"/>
+<text x="1430" y="925" dominant-baseline="text-before-edge" text-anchor="end" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">GPIO2</text>
+<circle cx="1840" cy="940" r="6" fill="#168898"/>
+<text x="1860" y="925" dominant-baseline="text-before-edge" text-anchor="start" font-family="Consolas, monospace" font-size="28" font-weight="400" fill="#168898">SD / EN</text>
+<polyline points="1450,940 1840,940" fill="none" stroke="#168898" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1840.0,940.0 1828.3,945.7 1828.3,934.3" fill="#168898"/>
+<text x="1645" y="746" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="22" font-weight="400" fill="#168898">GPIO2 高电平：使能 / 左声道</text>
+<text x="1870" y="985" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="700" fill="#D44B45">VIN → +5V</text>
+<text x="2070" y="985" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="700" fill="#556372">GND → 公共地</text>
+<rect x="1840" y="1100" width="490" height="108" rx="12" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="2085" y="1119" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#1D2C3B">8Ω / 2W 喇叭</text>
+<text x="2085" y="1164" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="400" fill="#AD477D">两端分别接 OUT+、OUT−，均不接地</text>
+<circle cx="1980" cy="1035" r="6" fill="#AD477D"/>
+<text x="1980" y="1049" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Consolas, monospace" font-size="22" font-weight="400" fill="#AD477D">OUT+</text>
+<polyline points="1980,1035 1980,1100" fill="none" stroke="#AD477D" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1980.0,1100.0 1974.3,1088.3 1985.7,1088.3" fill="#AD477D"/>
+<circle cx="2190" cy="1035" r="6" fill="#AD477D"/>
+<text x="2190" y="1049" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Consolas, monospace" font-size="22" font-weight="400" fill="#AD477D">OUT−</text>
+<polyline points="2190,1035 2190,1100" fill="none" stroke="#AD477D" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="2190.0,1100.0 2184.3,1088.3 2195.7,1088.3" fill="#AD477D"/>
+<text x="68" y="1193" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="25" font-weight="400" fill="#607285">未画出的模块脚：GAIN 不接；ESP32 的 3V3 保留，不与屏幕稳压输出并接。</text>
+<rect x="65" y="1254" width="2265" height="265" rx="14" fill="#FFFFFF" stroke="#CAD5DF" stroke-width="2"/>
+<text x="95" y="1274" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="31" font-weight="700" fill="#1D2C3B">供电连接</text>
+<text x="430" y="1280" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#1D2C3B">一个外置 5V / 2A 电源；各模块的 GND 全部相连。</text>
+<rect x="95" y="1343" width="245" height="100" rx="8" fill="#FFF0ED" stroke="none" stroke-width="2"/>
+<text x="217" y="1361" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#D44B45">5V / 2A</text>
+<text x="217" y="1408" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="400" fill="#D44B45">稳压直流电源</text>
+<polyline points="340,1375 1650,1375" fill="none" stroke="#D44B45" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1650.0,1375.0 1638.3,1380.7 1638.3,1369.3" fill="#D44B45"/>
+<text x="1350" y="1336" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#D44B45">+5V → ESP32 的 5V、雷达 VCC、功放 VIN</text>
+<circle cx="545" cy="1375" r="6" fill="#D44B45"/>
+<polyline points="545,1375 545,1454 680,1454" fill="none" stroke="#D44B45" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="680.0,1454.0 668.3,1459.7 668.3,1448.3" fill="#D44B45"/>
+<rect x="680" y="1415" width="385" height="79" rx="7" fill="#FFF5E0" stroke="#B4750E" stroke-width="2"/>
+<text x="872" y="1429" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="700" fill="#B4750E">5V → 3.3V 稳压模块</text>
+<text x="872" y="1465" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" fill="#B4750E">固定 3.3V 输出，额定 ≥1A</text>
+<polyline points="1065,1454 1645,1454" fill="none" stroke="#B4750E" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+<polygon points="1645.0,1454.0 1633.3,1459.7 1633.3,1448.3" fill="#B4750E"/>
+<text x="1360" y="1414" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#B4750E">+3.3V → 仅屏幕 VCC</text>
+<rect x="1755" y="1414" width="535" height="80" rx="8" fill="#EEF2F5" stroke="none" stroke-width="2"/>
+<text x="2022" y="1428" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="28" font-weight="700" fill="#556372">GND 共地</text>
+<text x="2022" y="1467" dominant-baseline="text-before-edge" text-anchor="middle" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" fill="#556372">电源 / 稳压 / ESP32 / 屏幕 / 雷达 / 功放</text>
+<text x="67" y="1555" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="30" font-weight="700" fill="#1D2C3B">连接前注意</text>
+<text x="67" y="1603" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#1D2C3B">① 屏幕按 3.3V 电源 / 逻辑接线，屏幕 3V3 脚悬空；雷达和功放接 5V。</text>
+<text x="67" y="1648" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#1D2C3B">② 外置 5V 排针供电与普通 USB 供电二选一；烧录时先断开外置 5V，避免电源并接。</text>
+<text x="67" y="1693" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="27" font-weight="400" fill="#1D2C3B">③ 所有 GPIO 均为 3.3V 信号；功放 SD 高电平选择左声道，固件需按此引脚表配置。</text>
+<text x="67" y="1745" dominant-baseline="text-before-edge" text-anchor="start" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="400" fill="#607285">方案范围：微雪 29318 独立屏模块；不是微雪 ESP32-S3-Touch-LCD-3.5 一体板。</text>
+</svg>

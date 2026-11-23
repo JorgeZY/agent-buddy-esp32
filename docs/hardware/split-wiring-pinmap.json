@@ -1,0 +1,52 @@
+{
+  "board": "ESP32-S3-DevKitC-1 N16R8",
+  "screen": "Waveshare 29318 ST7796S/FT6336U, 15P interface",
+  "screen_gpio": {
+    "SCLK": 12,
+    "MOSI": 11,
+    "LCD_CS": 10,
+    "LCD_D/C": 9,
+    "LCD_RST": 14,
+    "LCD_BL": 21,
+    "TP_SDA": 8,
+    "TP_SCL": 7,
+    "TP_INT": 16,
+    "TP_RST": 15
+  },
+  "radar_gpio": {
+    "RADAR_TX_to_MCU_RX": 18,
+    "RADAR_RX_from_MCU_TX": 17
+  },
+  "amplifier_gpio": {
+    "BCLK": 4,
+    "LRC / LRCLK": 5,
+    "DIN": 6,
+    "SD / EN": 2
+  },
+  "power": {
+    "5V": [
+      "ESP32 5V",
+      "LD2450 VCC",
+      "MAX98357A VIN",
+      "3.3V regulator IN"
+    ],
+    "external_3V3": [
+      "LCD VCC",
+      "LCD SD_CS (unused TF deselect)"
+    ],
+    "GND": [
+      "all module GNDs"
+    ],
+    "LCD_3V3": "NC",
+    "LCD_MISO": "NC",
+    "MAX_GAIN": "NC"
+  },
+  "status": "proposed assignment, not yet hardware tested; firmware changes required",
+  "sources": [
+    "https://www.waveshare.com/wiki/3.5inch_Capacitive_Touch_LCD",
+    "https://files.waveshare.com/wiki/3.5inch%20Capacitive%20Touch%20LCD/3.5inch_Capacitive_Touch_LCD_Schematic.pdf",
+    "https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/",
+    "https://www.hlktech.com/Goods-352.html",
+    "https://learn.adafruit.com/adafruit-max98357-i2s-class-d-mono-amp/pinouts"
+  ]
+}

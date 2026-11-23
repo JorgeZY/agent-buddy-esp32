@@ -1,0 +1,206 @@
+{
+  "revision": "3.1",
+  "unit": "mm",
+  "cad": "0.11.13",
+  "process": "FDM",
+  "material": "PETG",
+  "nozzle_mm": 0.4,
+  "layer_height_mm": 0.2,
+  "reference_build_volume_mm": [
+    180,
+    180,
+    180
+  ],
+  "original_3_0_manifest_matched": true,
+  "exported_meshes": {
+    "fit-check/pcb-four-pin-gauge.stl": {
+      "orientation_size_mm": [
+        121.0,
+        70.0,
+        5.0
+      ],
+      "triangles": 448,
+      "watertight": true,
+      "bodies": 1
+    },
+    "fit-check/usb-portal-gauge.stl": {
+      "orientation_size_mm": [
+        12.0,
+        22.0,
+        28.0
+      ],
+      "triangles": 64,
+      "watertight": true,
+      "bodies": 1
+    },
+    "stl/01-front-frame.stl": {
+      "orientation_size_mm": [
+        130.0,
+        88.0,
+        20.0
+      ],
+      "triangles": 2108,
+      "watertight": true,
+      "bodies": 1
+    },
+    "stl/02-main-shell.stl": {
+      "orientation_size_mm": [
+        130.0,
+        88.0,
+        28.0
+      ],
+      "triangles": 4780,
+      "watertight": true,
+      "bodies": 1
+    },
+    "stl/03-rear-cover.stl": {
+      "orientation_size_mm": [
+        129.2,
+        87.2,
+        12.4
+      ],
+      "triangles": 2220,
+      "watertight": true,
+      "bodies": 1
+    },
+    "stl/04-wedge-base.stl": {
+      "orientation_size_mm": [
+        116.0,
+        64.0,
+        22.31
+      ],
+      "triangles": 392,
+      "watertight": true,
+      "bodies": 1
+    }
+  },
+  "native_dfm": {
+    "01-front-frame": {
+      "status": "ok",
+      "warnings": {
+        "printing.overhang_angle": 4,
+        "printing.gap": 4
+      },
+      "longest_bridge_mm": null
+    },
+    "02-main-shell": {
+      "status": "ok",
+      "warnings": {},
+      "longest_bridge_mm": 4.799999935
+    },
+    "03-rear-cover": {
+      "status": "ok",
+      "warnings": {
+        "printing.overhang_angle": 6
+      },
+      "longest_bridge_mm": null
+    },
+    "04-wedge-base": {
+      "status": "ok",
+      "warnings": {},
+      "longest_bridge_mm": null
+    },
+    "pcb-pin-gauge": {
+      "status": "ok",
+      "warnings": {},
+      "longest_bridge_mm": null
+    },
+    "usb-fit-gauge": {
+      "status": "ok",
+      "warnings": {},
+      "longest_bridge_mm": 4.799999935
+    }
+  },
+  "vent_section": {
+    "z_mm": 4.2,
+    "x_mm": [
+      -20,
+      20
+    ],
+    "v30_wall_crossings_y_mm": [
+      [
+        -41.5,
+        -41.0
+      ],
+      [
+        -41.5,
+        -41.0
+      ]
+    ],
+    "v31_wall_crossings_y_mm": [
+      [],
+      []
+    ]
+  },
+  "physical_fit_tested": false,
+  "assembly": {
+    "interference_pairs": 6,
+    "maximum_overlap_mm3": 0,
+    "scope": "Static assembled nominal dimensions",
+    "through_vent_area_mm2": 50.4,
+    "usb_trial_cross_section_mm": [
+      10.5,
+      6.0
+    ]
+  },
+  "slice_reference": {
+    "slicer": "Bambu Studio 2.9.1.70",
+    "settings": {
+      "printer_model": "Bambu Lab A1 mini",
+      "nozzle_diameter": "0.4",
+      "filament_type": "PETG",
+      "curr_bed_type": "Textured PEI Plate",
+      "layer_height": "0.2",
+      "enable_support": "0",
+      "wall_loops": "3",
+      "nozzle_temperature": "255",
+      "textured_plate_temp": "70"
+    },
+    "results": [
+      {
+        "file": "A1-mini-PETG-v3.1.gcode.3mf",
+        "plates": 2,
+        "objects": [
+          "01-front-frame.stl",
+          "02-main-shell.stl",
+          "04-wedge-base.stl",
+          "03-rear-cover.stl"
+        ],
+        "bed_bboxes_xy_mm": [
+          [
+            25.0,
+            1.0,
+            155.0,
+            179.0
+          ],
+          [
+            25.4,
+            13.4,
+            154.6,
+            166.6
+          ]
+        ],
+        "total_g": 114.55,
+        "model_time_s": 15276
+      },
+      {
+        "file": "A1-mini-PETG-fit.gcode.3mf",
+        "plates": 1,
+        "objects": [
+          "usb-portal-gauge.stl",
+          "pcb-four-pin-gauge.stl"
+        ],
+        "bed_bboxes_xy_mm": [
+          [
+            48.0,
+            29.5,
+            132.0,
+            150.5
+          ]
+        ],
+        "total_g": 8.49,
+        "model_time_s": 1899
+      }
+    ]
+  }
+}

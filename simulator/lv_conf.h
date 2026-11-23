@@ -1,0 +1,38 @@
+#ifndef AGENT_LV_CONF_H
+#define AGENT_LV_CONF_H
+#define LV_CONF_H
+
+#ifndef LV_COLOR_DEPTH
+#define LV_COLOR_DEPTH 32
+#endif
+#define LV_USE_OS LV_OS_NONE
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
+#ifndef LV_MEM_SIZE
+#define LV_MEM_SIZE (4U * 1024U * 1024U)
+#endif
+#define LV_DEF_REFR_PERIOD 16
+#define LV_DPI_DEF 130
+#define LV_USE_LOG 1
+#define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
+#define LV_USE_ASSERT_NULL 1
+#define LV_USE_ASSERT_MALLOC 1
+#define LV_USE_ASSERT_OBJ 1
+#define LV_FONT_MONTSERRAT_14 1
+#define LV_FONT_DEFAULT &lv_font_montserrat_14
+#define LV_USE_THEME_DEFAULT 0
+#define LV_USE_THEME_SIMPLE 0
+#define LV_USE_THEME_MONO 0
+#define LV_USE_CANVAS 1
+#define LV_USE_LABEL 1
+#define LV_USE_BUTTON 1
+#define LV_USE_SDL 0
+#define LV_USE_DRAW_SW 1
+#define LV_DRAW_SW_SUPPORT_ARGB8888 1
+#define LV_DRAW_SW_SUPPORT_XRGB8888 1
+#define LV_USE_SYSMON 0
+#define LV_USE_PERF_MONITOR 0
+#define LV_BUILD_EXAMPLES 0
+#define LV_USE_DEMO_WIDGETS 0
+#define LV_USE_DEMO_BENCHMARK 0
+
+#endif

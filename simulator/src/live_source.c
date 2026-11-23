@@ -1,0 +1,79 @@
+#include "live_source.h"
+#include "demo_source.h"
+#include "utf8.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void live_source_init(live_source_t *source, agent_model_t *model, uint64_t now)
+{
+    memset(source, 0, sizeof(*source));
+    memset(model, 0, sizeof(*model));
+    source->stale = true;
+    model->session_count = AGENT_SESSION_COUNT;
+    for (size_t i = 0; i < AGENT_SESSION_COUNT; ++i) {
+        agent_session_t *s = &model->sessions[i];
+        s->agent = i == 0 ? AGENT_CODEX : AGENT_CLAUDE;
+        snprintf(s->session_id, sizeof(s->session_id), "offline-%s-%u", i == 0 ? "codex" : "claude", (unsigned)i + 1);
+        agent_utf8_copy(s->project, sizeof(s->project), agent_provider_name(s->agent));
+        agent_session_transition(s, AGENT_OFFLINE, "等待连接", "", now);
+    }
+}
+
+bool live_source_expire(live_source_t *source, agent_model_t *model, uint64_t now)
+{
+    if (!source->has_snapshot || source->stale || now < source->expires_ms) return false;
+    size_t count = agent_model_session_count(model);
+    for (size_t i = 0; i < count; ++i) {
+        agent_session_t *s = &model->sessions[i];
+        if (s->connected)
+            agent_session_transition(s, AGENT_OFFLINE, "实时状态未知", s->detail, source->expires_ms);
+    }
+    source->stale = true;
+    return true;
+}
+
+bool live_source_accept(live_source_t *source, agent_model_t *model, agent_model_t *incoming,
+                        uint64_t generated, uint64_t age, uint64_t now)
+{
+    if (age >= AGENT_LIVE_STALE_MS || (source->has_snapshot && generated <= source->generated_at_ms)) return false;
+    size_t old_count = agent_model_session_count(model);
+    size_t count = agent_model_session_count(incoming);
+    size_t old_selected = model->selected < old_count ? model->selected : 0;
+    const agent_session_t *selected = &model->sessions[old_selected];
+    incoming->selected = old_selected < count ? old_selected : count - 1;
+    for (size_t i = 0; i < count; ++i) {
+        agent_session_t *s = &incoming->sessions[i];
+        if (agent_session_running(s)) s->elapsed_ms += age;
+        if (s->agent == selected->agent && !strcmp(s->session_id, selected->session_id)) incoming->selected = i;
+    }
+    *model = *incoming;
+    source->generated_at_ms = generated;
+    source->expires_ms = now + AGENT_LIVE_STALE_MS - age;
+    source->has_snapshot = true;
+    source->stale = false;
+    return true;
+}
+
+bool live_source_tick(live_source_t *source, agent_model_t *model, const char *path,
+                      uint64_t now, uint64_t wall, char *error, size_t cap)
+{
+    if (cap) error[0] = '\0';
+    bool changed = live_source_expire(source, model, now);
+    if (now < source->next_poll_ms) return changed;
+    source->next_poll_ms = now + AGENT_LIVE_POLL_MS;
+    agent_model_t *incoming = malloc(sizeof(*incoming));
+    if (!incoming) { snprintf(error, cap, "Out of memory"); return changed; }
+    uint64_t generated;
+    if (agent_source_load_file(incoming, path, now, true, &generated, error, cap)) {
+        /* Old or future timestamps cannot renew the lease. */
+        uint64_t age = wall > generated ? wall - generated : 0;
+        if ((generated > wall && generated - wall > 5000) || age >= AGENT_LIVE_STALE_MS) {
+            snprintf(error, cap, "Live snapshot timestamp is stale or in the future");
+        } else {
+            changed = live_source_accept(source, model, incoming, generated, age, now) || changed;
+        }
+    }
+    free(incoming);
+    return changed;
+}

@@ -1,0 +1,125 @@
+{
+  "physical_tested": false,
+  "mesh_checks": [
+    {
+      "part": "01-bezel",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        130.0,
+        89.19999694824219,
+        20.0
+      ]
+    },
+    {
+      "part": "02-body",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        146.0,
+        89.19999694824219,
+        40.0
+      ]
+    },
+    {
+      "part": "03-rear-cover",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        130.0,
+        89.19999694824219,
+        21.0
+      ]
+    },
+    {
+      "part": "04-stand",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        118.0,
+        70.0,
+        36.603851318359375
+      ]
+    },
+    {
+      "part": "05-radar-pod",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        66.0,
+        32.0,
+        24.0
+      ]
+    },
+    {
+      "part": "06-radar-lid",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        66.0,
+        32.0,
+        16.0
+      ]
+    },
+    {
+      "part": "07-pod-mount-key",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        12.0,
+        10.600000381469727,
+        7.400000095367432
+      ]
+    },
+    {
+      "part": "08-battery-bridge",
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        67.5999984741211,
+        12.0,
+        8.800000190734863
+      ]
+    }
+  ],
+  "interferences_mm3": {},
+  "electronics_clearance_mm3": {
+    "battery": 0,
+    "speaker": 0,
+    "radar_pcb": 0
+  },
+  "fit_check_meshes": [
+    {
+      "file": "latch-gap-0.20.stl",
+      "watertight": true,
+      "components": 2
+    },
+    {
+      "file": "latch-gap-0.25.stl",
+      "watertight": true,
+      "components": 2
+    },
+    {
+      "file": "latch-gap-0.30.stl",
+      "watertight": true,
+      "components": 2
+    },
+    {
+      "file": "pcb-four-pin-gauge.stl",
+      "watertight": true,
+      "components": 1
+    },
+    {
+      "file": "radar-edge-gauge.stl",
+      "watertight": true,
+      "components": 1
+    }
+  ],
+  "pcb_intentional_preload_mm3": 9.235890815975202,
+  "radar_pcb_insertion_path_checked": true,
+  "limits": [
+    "connector/FPC/antenna/component envelope requires actual board",
+    "snap deflection, fatigue, printer tolerances, thermal and RF tests not performed",
+    "no slicer-specific G-code or physical print validation"
+  ]
+}

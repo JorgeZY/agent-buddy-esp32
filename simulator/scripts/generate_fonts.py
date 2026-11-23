@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Reproducible LVGL subsets. Normal builds use the committed generated C files."""
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FONT_URL = "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"
+FONT_HASH = "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+PUNCTUATION = "，。！？：；、（）【】《》“”‘’—…·→"
+
+
+def characters():
+    result = set(chr(cp) for cp in range(32, 127)) | set(PUNCTUATION)
+    paths = sorted((ROOT / "src").glob("*.[ch]")) + sorted((ROOT / "fixtures").glob("*.json"))
+    paths.append(ROOT / "fonts/extra.txt")
+    paths.append(ROOT.parent / "bridge/desk_bridge.py")
+    for path in paths:
+        if path.exists():
+            result.update(c for c in path.read_text(encoding="utf-8") if ord(c) >= 128)
+    return sorted(result, key=ord)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="check source and fixture coverage without network or Node")
+    parser.add_argument("--converter", help="path to lv_font_conv 1.5.3")
+    args = parser.parse_args()
+    chars = characters()
+    manifest_path = ROOT / "fonts/coverage.json"
+    if args.check:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        missing = set(map(ord, chars)) - set(manifest["codepoints"])
+        if missing:
+            raise SystemExit("Missing glyphs; regenerate fonts: " + " ".join(f"U+{cp:04X}" for cp in sorted(missing)))
+        print(f"Font source coverage OK: {len(chars)} glyphs, ASCII + UI + fixtures + live bridge + extra.txt")
+        return
+    cache = ROOT / ".cache"
+    cache.mkdir(exist_ok=True)
+    font = cache / "NotoSansCJKsc-Regular.otf"
+    if not font.exists():
+        urllib.request.urlretrieve(FONT_URL, font)
+    if hashlib.sha256(font.read_bytes()).hexdigest() != FONT_HASH:
+        raise SystemExit("Unexpected source font SHA256")
+    converter = (["node", args.converter] if args.converter and args.converter.endswith(".js") else
+                 [args.converter] if args.converter else
+                 ["npm", "exec", "--yes", "--package=lv_font_conv@1.5.3", "--", "lv_font_conv"])
+    if not shutil.which(converter[0]):
+        raise SystemExit("Install Node.js/npm or pass --converter PATH")
+    ranges = ",".join(f"0x{ord(c):X}" for c in chars)
+    for size in (16, 24):
+        target = ROOT / "fonts" / f"agent_font_{size}.c"
+        subprocess.run(converter + ["--font", str(font), "--size", str(size), "--bpp", "4", "--format", "lvgl",
+                                   "--no-compress", "--no-kerning", "--range", ranges, "--output", str(target)], check=True)
+        text = target.read_text(encoding="utf-8").replace(str(font), "NotoSansCJKsc-Regular.otf")
+        target.write_text(text.replace(str(target), target.name).rstrip() + "\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps({"source": FONT_URL, "sha256": FONT_HASH, "converter": "lv_font_conv@1.5.3",
+                                         "sizes": [16, 24], "bpp": 4, "codepoints": list(map(ord, chars))},
+                                        ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (ROOT / "fonts/corpus.txt").write_text("".join(chars) + "\n", encoding="utf-8")
+    print(f"Generated both fonts with {len(chars)} glyphs")
+
+
+if __name__ == "__main__":
+    main()

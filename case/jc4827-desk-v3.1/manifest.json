@@ -1,0 +1,25 @@
+{
+  "design": "JC4827W543C Quiet Desk V3.1",
+  "units": "mm",
+  "main_printed_parts": 4,
+  "physical_fit_tested": false,
+  "files": {
+    "exports.py": "d325c1738b5270e980878eb11c5802e6f525868cb10265b368f226a38e6a5446",
+    "fit-check/pcb-four-pin-gauge.stl": "586e121582359165037e73cc83314d5d0db97518b0fd8cab42616642458a12c2",
+    "fit-check/usb-portal-gauge.stl": "0e92a4036087d72ede71931522ac2b93702dfab71044cb82468546410284b672",
+    "LICENSE": "efac167f1256c70619d1313a3e676a20e7f479de120c314042744919cb2ade15",
+    "model.py": "3952e7907d19f6c5afc91ae4a0d27ec7e8fb937f3801fac2acd61ab2a02d2ecf",
+    "preview/assembly.png": "64c951798f3703ce0b76ab3c80df62bcc5871dff29d6fd8e577c9f3c71c7f66b",
+    "preview/main-shell.png": "cee29c1dbf74557b4236786011ea4f25e4108b4abf8c33c653da91fea534e460",
+    "preview/validation.json": "f54993e4cee4be9df7bbc8c865adc63c83af809da5a893c0b9bea6bde1b0d4cf",
+    "Quiet-Desk-V3.1.step": "15af6849d6db37ae7f9c0d50cc8529e690552c2c11b3354400bdd552df734c24",
+    "README.zh-CN.md": "c775ee12f391b25ccbdb3dc65fcbdfabfcae17c7c19c63725b34857cedb46e43",
+    "slice-reference/A1-mini-PETG-fit.gcode.3mf": "f2ab9656107e22264cbb80d0b5da97fd88c206c99ed2faf7d6481e181f67a3b1",
+    "slice-reference/A1-mini-PETG-v3.1.gcode.3mf": "b446ccec09bfaa801e07e7e0cca6fd377ce2c5f494a29048afbef9c55e6e5889",
+    "stl/01-front-frame.stl": "cc4e45a78504fcd9aea05f658d01d36d1b000fd8ae64d78e95db732fb3e2a044",
+    "stl/02-main-shell.stl": "c3997951f2f26542537b46d6fa5feefb21923302f0f87a357689a33af9e2f0b0",
+    "stl/03-rear-cover.stl": "2a3a2ea9a5f9b2656adae9c9850f46132bd220758db43950ec380054386805eb",
+    "stl/04-wedge-base.stl": "ab4ddc2c203a08ef6635cfdae3ac45d2613d1afbfc457cdcb74c17382a8002d6",
+    "verify.py": "5d5103464d416738f4ebdc3002c6fb2099ffb31995df483bdf5dd788d57c4562"
+  }
+}

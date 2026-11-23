@@ -1,0 +1,35 @@
+[
+  {
+    "agent": "codex",
+    "session_id": "demo-1",
+    "project": "agent-buddy-esp32",
+    "state": "working",
+    "action": "运行测试",
+    "detail": "cmake --build simulator/build --parallel 4 && ctest --test-dir simulator/build --output-on-failure",
+    "elapsed_seconds": 154,
+    "connected": true,
+    "demo": true
+  },
+  {
+    "agent": "codex",
+    "session_id": "demo-2",
+    "project": "像素桌面",
+    "state": "waiting",
+    "action": "请回到终端处理",
+    "detail": "git push --set-upstream origin feature/pixel-desk",
+    "elapsed_seconds": 38,
+    "connected": true,
+    "demo": true
+  },
+  {
+    "agent": "codex",
+    "session_id": "demo-3",
+    "project": "显示实验室",
+    "state": "done",
+    "action": "本轮回复结束",
+    "detail": "",
+    "elapsed_seconds": 72,
+    "connected": true,
+    "demo": true
+  }
+]

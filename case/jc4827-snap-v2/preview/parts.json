@@ -1,0 +1,343 @@
+{
+  "design": "JC4827W543C snap-fit v2 prototype",
+  "units": "mm",
+  "physical_fit_tested": false,
+  "parts": {
+    "01-bezel": {
+      "quantity": 1,
+      "assembly": {
+        "bounds_mm": [
+          -65.0,
+          -44.6,
+          -20.0,
+          65.0,
+          44.6,
+          0.0
+        ],
+        "size_mm": [
+          130.0,
+          89.2,
+          20.0
+        ],
+        "volume_mm3": 13869.876,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -65.0,
+          -44.6,
+          0.0,
+          65.0,
+          44.6,
+          20.0
+        ],
+        "size_mm": [
+          130.0,
+          89.2,
+          20.0
+        ],
+        "volume_mm3": 13869.876,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    },
+    "02-body": {
+      "quantity": 1,
+      "assembly": {
+        "bounds_mm": [
+          -65.0,
+          -44.6,
+          -42.0,
+          81.0,
+          44.6,
+          -2.0
+        ],
+        "size_mm": [
+          146.0,
+          89.2,
+          40.0
+        ],
+        "volume_mm3": 55186.988,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -73.0,
+          -44.6,
+          0.0,
+          73.0,
+          44.6,
+          40.0
+        ],
+        "size_mm": [
+          146.0,
+          89.2,
+          40.0
+        ],
+        "volume_mm3": 55186.988,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    },
+    "03-rear-cover": {
+      "quantity": 1,
+      "assembly": {
+        "bounds_mm": [
+          -65.0,
+          -44.6,
+          -45.0,
+          65.0,
+          44.6,
+          -24.0
+        ],
+        "size_mm": [
+          130.0,
+          89.2,
+          21.0
+        ],
+        "volume_mm3": 41174.818,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -65.0,
+          -44.6,
+          0.0,
+          65.0,
+          44.6,
+          21.0
+        ],
+        "size_mm": [
+          130.0,
+          89.2,
+          21.0
+        ],
+        "volume_mm3": 41174.818,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    },
+    "04-stand": {
+      "quantity": 1,
+      "assembly": {
+        "bounds_mm": [
+          -59.0,
+          -68.9398,
+          -46.1598,
+          59.0,
+          -32.336,
+          23.8402
+        ],
+        "size_mm": [
+          118.0,
+          36.604,
+          70.0
+        ],
+        "volume_mm3": 43092.019,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -59.0,
+          -35.0,
+          0.0,
+          59.0,
+          35.0,
+          36.6039
+        ],
+        "size_mm": [
+          118.0,
+          70.0,
+          36.604
+        ],
+        "volume_mm3": 43092.019,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    },
+    "05-radar-pod": {
+      "quantity": 1,
+      "assembly": {
+        "bounds_mm": [
+          -33.0,
+          44.6,
+          -32.0,
+          33.0,
+          68.6,
+          0.0
+        ],
+        "size_mm": [
+          66.0,
+          24.0,
+          32.0
+        ],
+        "volume_mm3": 13802.1,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -33.0,
+          -16.0,
+          0.0,
+          33.0,
+          16.0,
+          24.0
+        ],
+        "size_mm": [
+          66.0,
+          32.0,
+          24.0
+        ],
+        "volume_mm3": 13802.1,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    },
+    "06-radar-lid": {
+      "quantity": 1,
+      "assembly": {
+        "bounds_mm": [
+          -33.0,
+          54.6,
+          -32.0,
+          33.0,
+          70.6,
+          0.0
+        ],
+        "size_mm": [
+          66.0,
+          16.0,
+          32.0
+        ],
+        "volume_mm3": 5076.593,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -33.0,
+          -16.0,
+          0.0,
+          33.0,
+          16.0,
+          16.0
+        ],
+        "size_mm": [
+          66.0,
+          32.0,
+          16.0
+        ],
+        "volume_mm3": 5076.593,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    },
+    "07-pod-mount-key": {
+      "quantity": 2,
+      "assembly": {
+        "bounds_mm": [
+          -6.0,
+          -2.0,
+          -3.7,
+          6.0,
+          8.6,
+          3.7
+        ],
+        "size_mm": [
+          12.0,
+          10.6,
+          7.4
+        ],
+        "volume_mm3": 455.297,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -6.0,
+          -5.3,
+          0.0,
+          6.0,
+          5.3,
+          7.4
+        ],
+        "size_mm": [
+          12.0,
+          10.6,
+          7.4
+        ],
+        "volume_mm3": 455.297,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    },
+    "08-battery-bridge": {
+      "quantity": 1,
+      "assembly": {
+        "bounds_mm": [
+          -53.8,
+          -22.0,
+          -40.0,
+          13.8,
+          -10.0,
+          -31.2
+        ],
+        "size_mm": [
+          67.6,
+          12.0,
+          8.8
+        ],
+        "volume_mm3": 1591.168,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      },
+      "print": {
+        "bounds_mm": [
+          -33.8,
+          -6.0,
+          0.0,
+          33.8,
+          6.0,
+          8.8
+        ],
+        "size_mm": [
+          67.6,
+          12.0,
+          8.8
+        ],
+        "volume_mm3": 1591.168,
+        "solid_components": 1,
+        "status": "Error.NoError"
+      }
+    }
+  },
+  "main_envelope_mm": [
+    130.0,
+    89.2,
+    45.0
+  ],
+  "housing_with_pod_and_pocket_mm": [
+    146.0,
+    115.2,
+    45.0
+  ],
+  "stand_footprint_mm": [
+    118.0,
+    70.0
+  ],
+  "pcb_hole_spacing_mm": [
+    113.0,
+    62.0
+  ],
+  "radar_air_gap_mm": 12.4,
+  "battery_max_envelope_mm": [
+    54.0,
+    36.0,
+    7.5
+  ]
+}

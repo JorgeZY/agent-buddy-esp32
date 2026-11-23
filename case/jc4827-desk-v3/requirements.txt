@@ -1,0 +1,4 @@
+manifold3d==3.3.2
+numpy>=2.0,<3
+Pillow>=11,<14
+trimesh==4.11.2

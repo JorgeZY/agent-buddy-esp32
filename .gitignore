@@ -1,0 +1,49 @@
+# Python
+bridge/.venv/
+__pycache__/
+.ruff_cache/
+
+# Project-local Windows development tools and download cache
+/.tools/
+
+# 运行时数据：日志、额度缓存
+bridge/state/
+
+# 录屏输出、出厂固件备份（体积大）
+recordings/
+backup/
+# 本地打包、切片和设备导出
+/output/
+# 实拍原图（体积大，成品图在 docs/images）
+photos-raw/
+
+.DS_Store
+
+# arduino-cli 编译输出
+agent_buddy/build/
+
+# 外壳建模的 Python 环境
+case/.venv/
+case/__pycache__/
+case/*.zip
+case/*.blend1
+
+# 宣传片：只提交脚本和定稿封面；渲染帧、成片、配乐都能用脚本重新生成
+promo/render/
+promo/tex/
+promo/*.mp4
+promo/*.wav
+promo/*.log
+promo/cover-60s.png
+# Blender 界面截图，blender_shots.py 可重新生成
+promo/blender/
+# 打码前的原始录屏和软件截图（有邮箱、对话列表）
+promo/screens/
+promo/apps/
+# Mixkit 配乐（授权不允许单独分发曲目）、商家商品图
+promo/music/
+promo/parts/
+
+# 宣传片制作记（本地留存，不提交）
+docs/宣传片是怎么做出来的.md
+docs/images/making/

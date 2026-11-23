@@ -1,0 +1,8 @@
+Noto Sans CJK SC Regular, version Sans2.004
+Source: https://github.com/notofonts/noto-cjk/tree/Sans2.004
+
+© 2014-2021 Adobe (http://www.adobe.com/).
+
+The original font is distributed under the SIL Open Font License 1.1.
+The LVGL bitmap subsets in this directory are generated from that font.
+See OFL.txt for the full license.

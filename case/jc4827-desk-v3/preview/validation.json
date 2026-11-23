@@ -1,0 +1,83 @@
+{
+  "physical_fit_tested": false,
+  "meshes": {
+    "01-front-frame": {
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        130.0,
+        88.0,
+        20.0
+      ]
+    },
+    "02-main-shell": {
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        130.0,
+        88.0,
+        28.0
+      ]
+    },
+    "03-rear-cover": {
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        129.2,
+        87.2,
+        12.4
+      ]
+    },
+    "04-wedge-base": {
+      "watertight": true,
+      "single_solid": true,
+      "bed_size_mm": [
+        116.0,
+        64.0,
+        22.31
+      ]
+    }
+  },
+  "static_pair_intersections_mm3": {
+    "01-front-frame/02-main-shell": 0,
+    "01-front-frame/03-rear-cover": 0,
+    "01-front-frame/04-wedge-base": 0,
+    "02-main-shell/03-rear-cover": 0,
+    "02-main-shell/04-wedge-base": 0.0,
+    "03-rear-cover/04-wedge-base": 0
+  },
+  "nominal_hardware_intersections_mm3": {
+    "screen_stack": 0,
+    "speaker": 0
+  },
+  "fit_samples": {
+    "pcb-four-pin-gauge.stl": {
+      "watertight": true,
+      "components": 1
+    },
+    "rear-latch-gap-0.20.stl": {
+      "watertight": true,
+      "components": 2
+    },
+    "rear-latch-gap-0.25.stl": {
+      "watertight": true,
+      "components": 2
+    },
+    "rear-latch-gap-0.30.stl": {
+      "watertight": true,
+      "components": 2
+    },
+    "usb-portal-gauge.stl": {
+      "watertight": true,
+      "components": 1
+    }
+  },
+  "ear_pad_preload_volume_mm3": 9.235890815975203,
+  "desk_floor_world_y_mm": -57.0,
+  "limits": [
+    "No physical print or purchased-board fit test",
+    "Connector/FPC/component envelope requires actual board",
+    "No measured fatigue, touch tipping, thermal or acoustic test",
+    "No printer-specific slicing or G-code generated"
+  ]
+}

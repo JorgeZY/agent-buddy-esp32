@@ -1,0 +1,20 @@
+#ifndef AGENT_UI_H
+#define AGENT_UI_H
+#include "agent_model.h"
+#include "lvgl.h"
+
+typedef struct agent_ui agent_ui_t;
+agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model);
+void agent_ui_update(agent_ui_t *ui, uint64_t now_ms, bool playing);
+void agent_ui_details(agent_ui_t *ui, bool visible);
+bool agent_ui_details_visible(const agent_ui_t *ui);
+size_t agent_ui_session_page(const agent_ui_t *ui);
+const agent_session_t *agent_ui_session_on_page(const agent_ui_t *ui, size_t slot);
+bool agent_ui_hides_offline(const agent_ui_t *ui);
+void agent_ui_destroy(agent_ui_t *ui);
+/* Runtime coverage check uses the actual generated fonts, not an inferred range. */
+bool agent_ui_fonts_cover(const char *text);
+void agent_ui_display_text(char *out, size_t capacity, const char *text, const lv_font_t *font);
+void agent_ui_fit_text(char *out, size_t capacity, const char *text, int width, const lv_font_t *font);
+void agent_ui_fit_project_name(char *out, size_t capacity, const char *text, int width);
+#endif
