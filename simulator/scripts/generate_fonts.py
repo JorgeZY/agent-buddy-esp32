@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FONT_URL = "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"
 FONT_HASH = "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
 PUNCTUATION = "，。！？：；、（）【】《》“”‘’—…·→"
+FILTER_LABELS = ROOT / "src/agent_filter_labels.h"
+HEADER_FONT_SIZE = 12
 
 
 def characters():
@@ -20,9 +22,23 @@ def characters():
     paths.append(ROOT / "fonts/extra.txt")
     paths.append(ROOT.parent / "bridge/desk_bridge.py")
     for path in paths:
-        if path.exists():
+        if path != FILTER_LABELS and path.exists():
             result.update(c for c in path.read_text(encoding="utf-8") if ord(c) >= 128)
     return sorted(result, key=ord)
+
+
+def header_characters():
+    glyphs = {c for c in FILTER_LABELS.read_text(encoding="utf-8") if ord(c) >= 128}
+    return sorted(glyphs | set("会话 0123456789/<>"), key=ord)
+
+
+def generate_font(converter, font, size, chars):
+    target = ROOT / "fonts" / f"agent_font_{size}.c"
+    ranges = ",".join(f"0x{ord(c):X}" for c in chars)
+    subprocess.run(converter + ["--font", str(font), "--size", str(size), "--bpp", "4", "--format", "lvgl",
+                               "--no-compress", "--no-kerning", "--range", ranges, "--output", str(target)], check=True)
+    text = target.read_text(encoding="utf-8").replace(str(font), "NotoSansCJKsc-Regular.otf")
+    target.write_text(text.replace(str(target), target.name).rstrip() + "\n", encoding="utf-8")
 
 
 def main():
@@ -31,13 +47,17 @@ def main():
     parser.add_argument("--converter", help="path to lv_font_conv 1.5.3")
     args = parser.parse_args()
     chars = characters()
+    header_glyphs = header_characters()
+    header_font = {"size": HEADER_FONT_SIZE, "codepoints": list(map(ord, header_glyphs))}
     manifest_path = ROOT / "fonts/coverage.json"
     if args.check:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         missing = set(map(ord, chars)) - set(manifest["codepoints"])
         if missing:
             raise SystemExit("Missing glyphs; regenerate fonts: " + " ".join(f"U+{cp:04X}" for cp in sorted(missing)))
-        print(f"Font source coverage OK: {len(chars)} glyphs, ASCII + UI + fixtures + live bridge + extra.txt")
+        if manifest.get("header_font") != header_font:
+            raise SystemExit("Header font coverage changed; regenerate fonts")
+        print(f"Font source coverage OK: {len(chars)} regular glyphs and {len(header_glyphs)} header glyphs")
         return
     cache = ROOT / ".cache"
     cache.mkdir(exist_ok=True)
@@ -51,18 +71,15 @@ def main():
                  ["npm", "exec", "--yes", "--package=lv_font_conv@1.5.3", "--", "lv_font_conv"])
     if not shutil.which(converter[0]):
         raise SystemExit("Install Node.js/npm or pass --converter PATH")
-    ranges = ",".join(f"0x{ord(c):X}" for c in chars)
     for size in (16, 24):
-        target = ROOT / "fonts" / f"agent_font_{size}.c"
-        subprocess.run(converter + ["--font", str(font), "--size", str(size), "--bpp", "4", "--format", "lvgl",
-                                   "--no-compress", "--no-kerning", "--range", ranges, "--output", str(target)], check=True)
-        text = target.read_text(encoding="utf-8").replace(str(font), "NotoSansCJKsc-Regular.otf")
-        target.write_text(text.replace(str(target), target.name).rstrip() + "\n", encoding="utf-8")
+        generate_font(converter, font, size, chars)
+    generate_font(converter, font, HEADER_FONT_SIZE, header_glyphs)
     manifest_path.write_text(json.dumps({"source": FONT_URL, "sha256": FONT_HASH, "converter": "lv_font_conv@1.5.3",
-                                         "sizes": [16, 24], "bpp": 4, "codepoints": list(map(ord, chars))},
+                                         "sizes": [16, 24], "bpp": 4, "codepoints": list(map(ord, chars)),
+                                         "header_font": header_font},
                                         ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (ROOT / "fonts/corpus.txt").write_text("".join(chars) + "\n", encoding="utf-8")
-    print(f"Generated both fonts with {len(chars)} glyphs")
+    print(f"Generated regular fonts with {len(chars)} glyphs and a header font with {len(header_glyphs)} glyphs")
 
 
 if __name__ == "__main__":

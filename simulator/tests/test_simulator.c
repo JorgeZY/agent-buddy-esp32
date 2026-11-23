@@ -1,6 +1,7 @@
 #include "agent_ui.h"
 #include "agent_theme.h"
 #include "demo_source.h"
+#include "live_source.h"
 #include "platform.h"
 #include "utf8.h"
 #include "pixel_animation.h"
@@ -16,6 +17,20 @@ static void click(agent_platform_t *platform, int x, int y)
     agent_platform_pointer(platform, x, y, true);
     lv_tick_inc(40);
     agent_platform_pointer(platform, x, y, false);
+    lv_timer_handler();
+}
+
+static void swipe(agent_platform_t *platform, int from_x, int from_y, int to_x, int to_y)
+{
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, from_x, from_y, true);
+    for (int step = 1; step <= 5; ++step) {
+        lv_tick_inc(40);
+        agent_platform_pointer(platform, from_x + (to_x - from_x) * step / 5,
+                               from_y + (to_y - from_y) * step / 5, true);
+    }
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, to_x, to_y, false);
     lv_timer_handler();
 }
 
@@ -115,17 +130,43 @@ static void session_paging(agent_platform_t *platform, agent_ui_t *ui, agent_mod
     agent_ui_update(ui, 1000, false);
     CHECK(agent_ui_session_page(ui) == 0 && model->selected == 0);
 
-    click(platform, 343, 194);
+    /* A running card from the next page fills the gap when the selected turn ends. */
+    agent_session_transition(&model->sessions[0], AGENT_DONE, "本轮回复结束", "Done", 1000);
+    agent_ui_update(ui, 1000, false);
+    CHECK(agent_ui_session_page(ui) == 0 && model->selected == 0);
+    CHECK(agent_ui_session_on_page(ui, 0) == &model->sessions[1]);
+    CHECK(agent_ui_session_on_page(ui, 1) == &model->sessions[2]);
+    CHECK(agent_ui_session_on_page(ui, 2) == &model->sessions[3]);
+    agent_session_transition(&model->sessions[0], AGENT_THINKING, "分析任务", "", 1000);
+    agent_ui_update(ui, 1000, false);
+    CHECK(agent_ui_session_on_page(ui, 0) == &model->sessions[0]);
+
+    swipe(platform, 230, 221, 85, 221);
+    agent_ui_update(ui, 1000, false);
+    CHECK(agent_ui_session_page(ui) == 1 && model->selected == 0);
+    swipe(platform, 230, 221, 375, 221);
+    agent_ui_update(ui, 1000, false);
+    CHECK(agent_ui_session_page(ui) == 0 && model->selected == 0);
+    swipe(platform, 230, 256, 230, 187);
+    CHECK(agent_ui_session_page(ui) == 0 && model->selected == 0);
+    click(platform, 342, 19);
     CHECK(agent_ui_session_page(ui) == 0);
-    click(platform, 447, 194);
+    click(platform, 393, 19);
     agent_ui_update(ui, 1000, false);
     CHECK(agent_ui_session_page(ui) == 1 && model->selected == 0);
     lv_obj_t *root = lv_obj_get_child(lv_screen_active(), 0);
     CHECK(root && lv_color_eq(lv_obj_get_style_bg_color(root, LV_PART_MAIN),
                               lv_color_hex(agent_theme_get(AGENT_CODEX)->background)));
-    CHECK(has_label(root, "会话  7") && has_label(root, "2 / 3"));
+    lv_obj_t *total = find_label(root, "会话 7");
+    lv_obj_t *page = find_label(root, "2/3");
     lv_obj_t *long_timer = find_label(root, "99:59:59");
     lv_obj_update_layout(root);
+    CHECK(total && page);
+    const char max_count[] = "会话29/30", max_page[] = "10/10";
+    CHECK(lv_text_get_width(max_count, sizeof(max_count) - 1, lv_obj_get_style_text_font(total, LV_PART_MAIN), 0)
+          <= lv_obj_get_width(total));
+    CHECK(lv_text_get_width(max_page, sizeof(max_page) - 1, lv_obj_get_style_text_font(page, LV_PART_MAIN), 0)
+          <= lv_obj_get_width(page));
     CHECK(long_timer &&
           lv_obj_get_height(long_timer) == lv_obj_get_style_text_font(long_timer, LV_PART_MAIN)->line_height);
 
@@ -136,20 +177,24 @@ static void session_paging(agent_platform_t *platform, agent_ui_t *ui, agent_mod
     CHECK(lv_color_eq(lv_obj_get_style_bg_color(root, LV_PART_MAIN),
                       lv_color_hex(agent_theme_get(AGENT_CLAUDE)->background)));
 
-    click(platform, 447, 194);
+    click(platform, 393, 19);
     agent_ui_update(ui, 1000, false);
     CHECK(agent_ui_session_page(ui) == 2 && model->selected == 4);
     agent_session_transition(&model->sessions[4], AGENT_OFFLINE, "实时状态未知", "Lost connection", 1000);
     agent_ui_update(ui, 1000, false);
-    CHECK(has_label(root, "Claude Code / Project 5") && has_label(root, "断线前耗时"));
+    CHECK(has_label(root, "Project 5") && has_label(root, "断线前耗时"));
     click(platform, 410, 134);
     agent_ui_update(ui, 1000, false);
     CHECK(agent_ui_details_visible(ui) && has_label(root, "Lost connection"));
     click(platform, 410, 45);
     CHECK(!agent_ui_details_visible(ui));
 
-    click(platform, 447, 194);
-    CHECK(agent_ui_session_page(ui) == 2);
+    swipe(platform, 152, 221, 62, 221);
+    CHECK(agent_ui_session_page(ui) == 2 && model->selected == 4);
+    CHECK(agent_ui_session_on_page(ui, 0) == &model->sessions[4]);
+    agent_session_transition(&model->sessions[4], AGENT_WORKING, "git status", "Reconnected", 1000);
+    agent_ui_update(ui, 1000, false);
+    CHECK(agent_ui_session_on_page(ui, 0) == &model->sessions[6]);
     click(platform, 230, 235);
     click(platform, 400, 235);
     CHECK(model->selected == 4);
@@ -157,19 +202,19 @@ static void session_paging(agent_platform_t *platform, agent_ui_t *ui, agent_mod
     CHECK(model->selected == 6);
     agent_ui_update(ui, 1000, false);
 
-    click(platform, 343, 194);
+    click(platform, 342, 19);
     CHECK(agent_ui_session_page(ui) == 1 && model->selected == 6);
-    click(platform, 343, 194);
-    click(platform, 343, 194);
+    click(platform, 342, 19);
+    click(platform, 342, 19);
     CHECK(agent_ui_session_page(ui) == 0 && model->selected == 6);
-    click(platform, 447, 194);
-    click(platform, 447, 194);
+    click(platform, 393, 19);
+    click(platform, 393, 19);
     CHECK(agent_ui_session_page(ui) == 2);
 
     model->session_count = AGENT_SESSION_COUNT;
     agent_ui_update(ui, 1000, false);
     CHECK(agent_ui_session_page(ui) == 0 && model->selected < AGENT_SESSION_COUNT);
-    click(platform, 447, 194);
+    click(platform, 393, 19);
     CHECK(agent_ui_session_page(ui) == 0);
     CHECK(!agent_ui_details_visible(ui));
 }
@@ -187,27 +232,43 @@ static void session_filtering(agent_platform_t *platform, agent_ui_t *ui, agent_
     agent_session_transition(&model->sessions[1], AGENT_OFFLINE, "实时状态未知", "Kept offline detail", 1000);
     agent_session_transition(&model->sessions[4], AGENT_OFFLINE, "实时状态未知", "Offline", 1000);
     agent_session_transition(&model->sessions[5], AGENT_OFFLINE, "实时状态未知", "Offline", 1000);
+    model->sessions[3].agent = AGENT_CLAUDE;
+    model->sessions[6].agent = AGENT_CLAUDE;
     agent_session_transition(&model->sessions[3], AGENT_DONE, "本轮回复结束", "Done detail", 1000);
+    agent_session_transition(&model->sessions[6], AGENT_DONE, "本轮回复结束", "Done detail", 1000);
     agent_ui_update(ui, 1000, false);
     lv_obj_t *screen = lv_screen_active();
-    CHECK(!agent_ui_hides_offline(ui) && has_label(screen, "只看在线") && has_label(screen, "Filter 2"));
+    lv_obj_t *filter_label = find_label(screen, "全部");
+    CHECK(!agent_ui_hides_offline(ui) && filter_label && has_label(screen, "会话 7"));
+    CHECK(has_label(screen, "断线前耗时"));
+    LV_FONT_DECLARE(agent_font_12);
+    CHECK(lv_obj_get_style_text_font(filter_label, LV_PART_MAIN) == &agent_font_12);
+    lv_obj_t *switch_track = lv_obj_get_parent(filter_label);
+    lv_obj_t *switch_thumb = lv_obj_get_child(switch_track, 0);
+    lv_obj_update_layout(screen);
+    CHECK(lv_obj_get_x(switch_thumb) < lv_obj_get_x(filter_label));
 
     click(platform, 264, 194);
-    CHECK(!agent_ui_hides_offline(ui));
-    click(platform, 226, 19);
+    CHECK(!agent_ui_hides_offline(ui) && model->selected == 2);
+    model->selected = 1;
+    click(platform, 185, 19);
     agent_ui_update(ui, 1000, false);
-    CHECK(agent_ui_hides_offline(ui) && has_label(screen, "显示离线"));
-    CHECK(model->selected == 0 && has_label(screen, "会话  4") && has_label(screen, "1 / 2"));
+    CHECK(lv_obj_has_state(switch_track, LV_STATE_CHECKED) && find_label(screen, "仅在线") == filter_label);
+    lv_obj_update_layout(screen);
+    CHECK(lv_obj_get_x(filter_label) + lv_obj_get_width(filter_label) <= lv_obj_get_x(switch_thumb));
+    CHECK(model->selected == 0 && has_label(screen, "会话4/7") && has_label(screen, "1/2"));
     CHECK(!has_label(screen, "Filter 2") && has_label(screen, "Filter 4") && has_label(screen, "已完成"));
     CHECK(agent_ui_session_on_page(ui, 1) == &model->sessions[2]);
     CHECK(agent_ui_session_on_page(ui, 2) == &model->sessions[3]);
     click(platform, 400, 235);
+    strcpy(model->sessions[3].project, "Claude Desk integration test");
     agent_ui_update(ui, 1000, false);
     CHECK(model->selected == 3 && has_label(screen, "本轮结束"));
+    CHECK(has_label(screen, "Claude Desk integration test"));
 
-    click(platform, 447, 194);
+    click(platform, 393, 19);
     agent_ui_update(ui, 1000, false);
-    CHECK(has_label(screen, "2 / 2") && agent_ui_session_on_page(ui, 0) == &model->sessions[6]);
+    CHECK(has_label(screen, "2/2") && agent_ui_session_on_page(ui, 0) == &model->sessions[6]);
     CHECK(!agent_ui_session_on_page(ui, 1));
     click(platform, 230, 235);
     CHECK(model->selected == 3);
@@ -217,22 +278,23 @@ static void session_filtering(agent_platform_t *platform, agent_ui_t *ui, agent_
     click(platform, 80, 115);
     CHECK(agent_ui_details_visible(ui));
 
-    agent_session_transition(&model->sessions[6], AGENT_OFFLINE, "实时状态未知", "Offline", 2000);
+    agent_session_transition(&model->sessions[6], AGENT_OFFLINE, "会话已结束", "Offline", 2000);
     agent_ui_update(ui, 2000, false);
     CHECK(agent_ui_session_page(ui) == 0 && model->selected == 0 && !agent_ui_details_visible(ui));
-    CHECK(has_label(screen, "会话  3") && !has_label(screen, "2 / 2"));
+    CHECK(has_label(screen, "会话3/7") && !has_label(screen, "2/2"));
     for (size_t i = 0; i < model->session_count; ++i)
         if (model->sessions[i].connected)
             agent_session_transition(&model->sessions[i], AGENT_OFFLINE, "实时状态未知", "Offline", 2000);
     agent_ui_update(ui, 2000, false);
-    CHECK(has_label(screen, "暂无在线会话") && has_label(screen, "会话  0"));
+    CHECK(has_label(screen, "暂无在线会话") && has_label(screen, "会话0/7"));
     CHECK(!agent_ui_session_on_page(ui, 0) && !has_label(screen, "Filter 1"));
     click(platform, 80, 115);
     CHECK(!agent_ui_details_visible(ui));
 
-    click(platform, 226, 19);
+    click(platform, 250, 19);
     agent_ui_update(ui, 2000, false);
-    CHECK(!agent_ui_hides_offline(ui) && has_label(screen, "会话  7") && has_label(screen, "Filter 2"));
+    CHECK(!agent_ui_hides_offline(ui) && find_label(screen, "全部") == filter_label);
+    CHECK(has_label(screen, "会话 7") && has_label(screen, "Filter 2"));
     click(platform, 230, 235);
     click(platform, 80, 115);
     agent_ui_update(ui, 2000, false);
@@ -242,10 +304,17 @@ static void session_filtering(agent_platform_t *platform, agent_ui_t *ui, agent_
     agent_ui_update(ui, 2000, false);
     agent_session_transition(&model->sessions[1], AGENT_IDLE, "等待输入", "Reconnected", 3000);
     agent_ui_update(ui, 3000, false);
-    CHECK(model->selected == 1 && has_label(screen, "会话  1") && has_label(screen, "Filter 2"));
+    CHECK(model->selected == 1 && has_label(screen, "会话1/7") && has_label(screen, "Filter 2"));
     CHECK(agent_ui_session_on_page(ui, 0) == &model->sessions[1]);
 
     click(platform, 226, 19);
+    live_source_t live;
+    live_source_init(&live, model, 0);
+    agent_ui_update(ui, 0, false);
+    CHECK(!agent_ui_hides_offline(ui) && has_label(screen, "会话 0"));
+    strcpy(model->sessions[0].session_id, "real-offline");
+    agent_ui_update(ui, 0, false);
+    CHECK(has_label(screen, "会话 1") && !model->sessions[0].connected);
     char error[512];
     CHECK(demo_source_load(model, AGENT_DEFAULT_FIXTURE, 0, error, sizeof(error)));
     agent_ui_update(ui, 0, false);

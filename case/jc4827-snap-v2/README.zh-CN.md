@@ -86,7 +86,7 @@ STL 单位为 **毫米**，已按打印方向放到 Z=0。8 种零件，共打�
 在项目根目录 PowerShell 中，使用本地开发环境：
 
 ```powershell
-& 'C:\Users\Yi Zeng\.local\bin\uv.exe' pip install --python .\bridge\.venv\Scripts\python.exe --cache-dir .\.tools\uv-cache -r .\case\jc4827-snap-v2\requirements.txt
+uv pip install --python .\bridge\.venv\Scripts\python.exe --cache-dir .\.tools\uv-cache -r .\case\jc4827-snap-v2\requirements.txt
 .\bridge\.venv\Scripts\python.exe .\case\jc4827-snap-v2\model.py
 .\bridge\.venv\Scripts\python.exe .\case\jc4827-snap-v2\verify.py
 .\bridge\.venv\Scripts\python.exe .\case\jc4827-snap-v2\make_sheet.py

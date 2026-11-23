@@ -16,7 +16,23 @@
 
 > The on-device UI and the detailed docs are in Chinese.
 
-## Features
+## Agent Desk for JC4827W543C
+
+Agent Desk shares a 480 × 272 LVGL interface between the desktop simulator and the JC4827W543C capacitive touchscreen. Each Codex and Claude Code session has its own project, status, elapsed time, and latest available tool call. Both pixel characters animate across seven states.
+
+Up to 30 sessions are kept, with three cards per page. The top-bar filter toggles offline sessions. When a session needs confirmation, you can view the tool call and respond in the original window.
+
+| Windows launcher | Purpose |
+| --- | --- |
+| `start-simulator.cmd` | Build and open the desktop demo with sample sessions |
+| `start-agent-desk-live.cmd` | Start the local bridge and live desktop preview |
+| `start-agent-desk-usb.cmd` | Send live status to a JC4827W543C running Agent Desk firmware |
+
+For first-time setup, see the [Windows development guide](docs/windows-dev.md) and [live integration guide](docs/claude-code-live.md).
+
+## Original Agent Buddy features
+
+The features, screenshots, one-command setup, and Wi-Fi pairing below apply to the original `agent_buddy/` firmware. It uses a separate host bridge and prebuilt firmware.
 
 - **See what your agents are doing at a glance**: Claude's Clawd and Codex's cloud robot sit at a pixel-art desk, and DeepSeek's little whale lives in a fish tank on the wall. Each has its own animation for thinking, writing code, running commands, waiting for your approval, done and error. Three cards along the bottom of the home screen, one per agent, show status, elapsed time and quota; the monitor on the desk shows the command being run or the file being edited.
 - **The details, too**: the Buddy page shows the running command, what an agent is waiting for and which project it is in; when idle, how long ago the last task finished and how long it took. A notification slides in on any page when an agent needs you, finishes or fails.
@@ -163,6 +179,7 @@ Everything goes through `bridge/buddy` (`bridge\buddy` on Windows):
 
 ## Documentation (Chinese)
 
+- [Agent Desk local startup](docs/local-start.md), [simulator](simulator/README.md), [live integration and device setup](docs/claude-code-live.md), [roadmap](docs/agent-desk-roadmap.md)
 - [使用手册 (Manual)](docs/使用手册.md): every feature in detail — state animations, sound, radar rules, standby clock, battery, debug endpoints, building the firmware yourself.
 - [无线通讯方案 (Wireless design)](docs/无线通讯方案.md): Wi-Fi protocol, pairing, security and multi-computer rules.
 - [打印说明 (Printing)](case/打印说明.md), [组装清单 (Assembly)](case/组装清单.md)
@@ -170,15 +187,16 @@ Everything goes through `bridge/buddy` (`bridge\buddy` on Windows):
 ## Layout
 
 ```
-agent_buddy/   firmware (Arduino, ESP32-S3)
-bridge/        computer side: bridge daemon, buddy CLI, hooks
-firmware/      prebuilt firmware used by buddy flash
-case/          3D-printed case: parametric model and STLs
-docs/          manual, design notes, README images
-tools/         scripts that generate the magpie animation frames and brand icons
-promo/         Blender scenes and compositing scripts for the promo video
-touch_test/    minimal screen + touch test sketch
-setup.sh / setup.cmd   one-command setup
+agent_desk_device/  Agent Desk firmware for the JC4827W543C
+simulator/          Agent Desk simulator, shared LVGL UI, fonts, and tests
+agent_buddy/        original Agent Buddy firmware
+firmware/           original firmware binaries used by buddy flash
+bridge/             host bridges, hooks, and management tools for both versions
+case/               printable enclosures, parametric models, and STLs
+docs/               manuals, roadmap, historical records, and README images
+tools/              development setup, device build, and asset scripts
+promo/              Blender scenes and compositing scripts for the promo video
+tools/touch_test/   screen and touch test sketch
 ```
 
 ## Acknowledgements

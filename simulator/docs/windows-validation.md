@@ -1,12 +1,11 @@
 # Windows 本机验证记录
 
-2026-11-17，用户本机 Windows x64（内核版本 `10.0.26200`），
-项目路径 `E:\Projects\agent-buddy-esp32`。
+2026-11-17，Windows x64（内核版本 `10.0.26200`）。
 
 ## 环境与修改
 
 - 压缩包的 155 个条目直接解压到项目根目录；已有计划文件保留。
-- 首次解压后验证 `TRANSFER-MANIFEST.json` 中 153 个文件的 SHA256，全部一致。
+- 首次解压后验证[原始传输清单](../../docs/archive/transfer-manifest.json)中 153 个文件的 SHA256，全部一致。清单保留的是导入时的路径和校验值。
 - 项目及父目录未发现 AGENTS.md；压缩包不含 Git 元数据。
 - 安装 LLVM MinGW 20261104 / Clang 23.1.5、SDL 2.32.10、Python 3.12.14、
   CMake 3.31.10、Ninja 1.13.0。工具和依赖均在项目目录内。

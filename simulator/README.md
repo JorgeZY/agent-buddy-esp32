@@ -6,9 +6,9 @@
 
 ![LVGL 原始分辨率预览](docs/preview.png)
 
-主卡片左侧展示像素角色，右侧集中显示当前项目、状态、本轮耗时和动作摘要。点击角色或动作区的「详情」可查看完整内容。断线时，计时区标注「断线前耗时」。
+主卡片左侧展示像素角色，右侧显示当前项目、状态、本轮耗时和动作摘要。「命令详情」显示本轮最近一次可展示的工具调用。断线时，计时区标注「断线前耗时」。
 
-底部每页最多三张会话卡，项目名、状态和耗时各自占用固定区域。会话超过三条时，从卡片上方翻页，主卡片继续显示当前会话，点击另一张卡后才切换。
+底部每页最多三张会话卡，项目名、状态和耗时各自占用固定区域。会话超过三条时可横滑卡片区，也可点顶栏的翻页箭头。用顶栏的「全部／仅在线」切换离线会话的显示。翻页保留已选的主会话，点另一张卡可以切换。当前会话被筛选隐藏时，界面切换到可见会话或空状态。
 
 主题随当前 Agent 自动切换。Claude 使用官方陶土橙 `#D97757` 与暖色中性灰，Codex 使用项目原有的蓝色 `#5783F4` 与深蓝背景。底部卡片分别保留自己的工具配色，等待、错误和完成各有提示色。色值来源与衍生色范围见 [Agent 工具主题](docs/provider-themes.md)。
 
@@ -24,7 +24,7 @@
 
 角色以 32×39 像素绘制、整数 3 倍放大到 96×117，180ms 更新一帧。动画不分配动态内存。查看 [Codex 动图](docs/animations/codex-states.gif) / [Claude 动图](docs/animations/claude-states.gif)。
 
-Windows 快速入口：`start-simulator.cmd` 演示；`start-agent-desk-live.cmd` 实时状态。Claude CLI 的安装和登录由用户自己的 CLI 环境负责，接入步骤见 [Claude Code 实时说明](../docs/claude-code-live.md)。
+在 Windows 上，`start-simulator.cmd` 打开演示，`start-agent-desk-live.cmd` 打开实时预览，`start-agent-desk-usb.cmd` 将实时状态发往设备。安装钩子和连接设备的步骤见 [实时接入说明](../docs/claude-code-live.md)。
 
 ## 构建和启动
 
@@ -101,8 +101,9 @@ ctest --test-dir simulator/build -C RelWithDebInfo --output-on-failure
 | 操作 | 结果 |
 |---|---|
 | 点击底部会话卡 | 切换到对应 Codex / Claude 会话，状态、详情、耗时独立 |
-| 点击卡片上方左右箭头 | 浏览其他会话页，保留当前选中的会话 |
-| 点击角色或动作区 | 打开会话详情，长内容可在弹层内滚动 |
+| 横滑底部卡片区或点击顶栏左右箭头 | 浏览其他会话页，保留当前选中的会话 |
+| 点击顶栏「全部／仅在线」 | 切换离线和空卡片的显示 |
+| 点击角色或动作区 | 打开命令详情，长工具调用可在弹层内滚动 |
 | 点击弹层「关闭」或 Esc | 返回主页面 |
 | 数字键 1 / 2 / 3 / 4 / 5 / 6 / 7 | 演示模式切换 thinking / working / waiting / done / error / idle / offline |
 | 空格 | 演示模式开始或暂停自动状态切换；角色动画持续运行 |
@@ -168,7 +169,7 @@ python3 simulator/scripts/render_animations.py --binary simulator/build/agent-bu
 源码为 `fonts/agent_pixel.c`。字体生成器只依赖 Python 标准库，必要时运行
 `python simulator/scripts/generate_pixel_font.py` 即可重新生成；普通构建直接使用已生成的 C 文件。
 
-两套字体为 Noto Sans CJK SC Regular 的 **16px / 24px、4bpp** 子集，来源固定为 `Sans2.004`，版权信息见 [fonts/NOTICE.txt](fonts/NOTICE.txt)，许可证见 [fonts/OFL.txt](fonts/OFL.txt)。源字体 SHA256、转换器版本和所有码点保存在 `fonts/coverage.json`。`fonts/corpus.txt` 用于直接检查两个生成字体的实际 glyph map。
+正文和标题使用 **16px / 24px、4bpp** 字库，顶栏开关、计数和页码使用 **12px** 字库。字形来自固定为 `Sans2.004` 的 Noto Sans CJK SC Regular。`fonts/coverage.json` 记录源字体 SHA256、转换器版本和码点，`fonts/corpus.txt` 用于检查正文和标题的实际字形覆盖。[版权说明](fonts/NOTICE.txt) [字库许可证](fonts/OFL.txt)
 
 字库覆盖全部静态中文、示例项目名、可打印 ASCII 和常用标点，额外项目名可放入 `fonts/extra.txt`。动态文本没有假设完整 CJK 覆盖：**不在字库中的字符在显示层替换为 `?`**，模型和 JSON 原文不变。若需要真实项目名，先扩充字库再构建；未来也可接完整字体/字体回退，需重新评估设备内存。
 
@@ -186,4 +187,5 @@ python3 simulator/scripts/generate_fonts.py --check
 
 实际环境：Debian 13.6 x86_64、GCC/G++ 14.2.0、CMake 3.31.10、Ninja 1.13.0、SDL 2.32.4、X11 Cloud 桌面。由于工作机没有系统包安装权限，CMake/Ninja 装在 `/tmp/agent-buddy-tools` 的 Python venv；SDL 开发包从 Debian 官方 `libsdl2-dev_2.32.4+dfsg-1_amd64.deb` 解压到 `/tmp/agent-buddy-deps/sdl2`，链接系统已有的同版本 SDL 库。此临时目录仅用于本次验证，用户本机按上方正常安装命令即可。
 
-当前验证结果与剩余问题记录在 [docs/validation.md](docs/validation.md)。
+- [Linux 模拟器验收记录](docs/validation.md)
+- [Windows 模拟器和桥接验收记录](docs/windows-validation.md)

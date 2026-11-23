@@ -1,8 +1,6 @@
 # Windows 本地开发环境
 
-项目位于 `E:\Projects\agent-buddy-esp32`。压缩包的顶层目录已经移除，
-源码直接放在当前项目目录，原有 `PLAN-agent-buddy-codex-lvgl.md` 保留。
-解压后、修改构建脚本前，传输清单中的 153 个文件 SHA256 全部通过校验。
+以下命令从仓库根目录运行。新环境先按 [重建开发环境](#重建开发环境) 准备便携工具和 Python 依赖。
 
 ## 安装范围
 
@@ -66,8 +64,7 @@ python simulator/scripts/render_states.py --binary simulator/build/agent-buddy-s
 此环境准备过程不执行根目录的 `setup.ps1`；它会进一步注册工具 hooks、
 配置开机启动并尝试连接/烧录硬件。模拟器的运行不依赖这些步骤。
 
-模拟器默认使用演示数据，也可按下方说明接入 Claude 实时事件。固件交叉编译另需 Arduino CLI 和 ESP32 core，
-固定版本及命令见[使用手册](使用手册.md)。
+模拟器默认使用演示数据。Agent Desk 真机固件的构建工具见 [真机说明](claude-code-live.md#构建设备固件)，原版 Agent Buddy 固件的构建见 [使用手册](使用手册.md)。
 
 ## 重建开发环境
 
@@ -79,10 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup-dev.ps1
 
 脚本复用已经安装的工具和下载缓存，不需要管理员权限。实际检查结果见
 [本机验证记录](../simulator/docs/windows-validation.md)。
-## 新版像素界面与 Claude Code
+## Agent Desk 实时状态
 
-运行根目录 `start-simulator.cmd` 查看 Codex / Claude 三会话、七状态像素动画。
-运行 `start-agent-desk-live.cmd` 打开实时预览，再按
-[Claude Code 接入说明](claude-code-live.md) 从目标工作目录启动 `bridge/claude-desk.cmd`。
-新版 LVGL 界面按 JC4827W543C 的 480×272 设计，当前仍是桌面验证版本。
+运行 `start-simulator.cmd` 查看 Codex 和 Claude Code 的七状态像素动画。安装用户钩子后，运行 `start-agent-desk-live.cmd` 打开实时预览，或运行 `start-agent-desk-usb.cmd` 将状态发往 JC4827W543C。每页显示三张卡，最多保留 30 条会话。安装和连接步骤见 [实时接入说明](claude-code-live.md)。
 

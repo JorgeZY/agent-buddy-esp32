@@ -1,5 +1,6 @@
 """Offline hook-to-snapshot tests. No Claude account or CLI is invoked."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +12,8 @@ import urllib.error
 import urllib.request
 
 from desk_bridge import (CARD_COUNT, MAX_SESSIONS, USB_CHUNK_BYTES, USB_LINE_BYTES,
-                         DeskDevice, DeskServer, DeskStore, settings, write_atomic)
+                         DeskDevice, DeskServer, DeskStore, codex_approval_settings,
+                         install_user_hooks, settings, write_atomic, write_codex_hooks)
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
 from desk_hook import sanitize_event
 
@@ -135,6 +137,38 @@ class DeskStateTests(unittest.TestCase):
     def test_recent_preview_survives_completion_and_resets_per_turn(self):
         self.event("UserPromptSubmit")
         self.assertEqual(self.record()["detail"], "")
+
+    def test_claude_approval_waits_for_its_own_tool_result(self):
+        first = {"tool_name": "Bash", "tool_input": {"command": "curl --token FIRST_SECRET https://example.test"}}
+        second = {"tool_name": "Bash", "tool_input": {"command": "curl --token SECOND_SECRET https://example.test"}}
+        self.event("PermissionRequest", prompt_id="prompt-a", **first)
+        self.event("PermissionRequest", prompt_id="prompt-a", **second)
+        self.event("Notification", notification_type="permission_prompt")
+        self.event("PreToolUse", tool_name="Read", tool_input={"file_path": "src/main.c"})
+        self.event("PostToolUse", prompt_id="prompt-a", **first)
+        self.assertEqual((self.record()["state"], self.record()["detail"]),
+                         ("waiting", "curl --token [redacted] https://example.test"))
+        self.event("PostToolUseFailure", prompt_id="older-prompt", **second)
+        self.assertEqual(self.record()["state"], "waiting")
+        self.event("PostToolUseFailure", prompt_id="prompt-a", **second)
+        self.assertEqual(self.record()["state"], "error")
+
+    def test_claude_denial_leaves_waiting_when_its_batch_resolves(self):
+        call = {"tool_name": "Bash", "tool_input": {"command": "git status"}}
+        self.event("PermissionRequest", **call)
+        self.event("PostToolBatch", tool_calls=[{"tool_name": "Read", "tool_input": {"file_path": "README.md"}}])
+        self.assertEqual(self.record()["state"], "waiting")
+        self.event("PostToolBatch", tool_calls=[{**call, "tool_response": "PRIVATE_DENIAL"}])
+        self.assertEqual((self.record()["state"], self.record()["detail"]), ("thinking", "git status"))
+
+    def test_claude_network_approval_notification_can_create_a_card(self):
+        self.event("Notification", notification_type="permission_prompt", message="PRIVATE_NOTIFICATION")
+        self.assertEqual((self.record()["state"], self.record()["action"], self.record()["detail"]),
+                         ("waiting", "请回到终端确认", ""))
+        self.event("PreToolUse", tool_name="Read")
+        self.assertEqual(self.record()["state"], "waiting")
+        self.event("Notification", notification_type="idle_prompt")
+        self.assertEqual(self.record()["state"], "idle")
         command = "git diff\n\nrg --files"
         self.event("PreToolUse", tool_name="Bash", tool_input={"command": command})
         for event in ("PermissionRequest", "PostToolUseFailure", "PostToolUse", "Stop", "SessionEnd"):
@@ -175,6 +209,7 @@ class DeskStateTests(unittest.TestCase):
     def test_settings_uses_exec_arguments_and_has_no_permission_decisions(self):
         config = settings()
         self.assertIn("PermissionRequest", config["hooks"])
+        self.assertIn("PostToolBatch", config["hooks"])
         handler = config["hooks"]["PreToolUse"][0]["hooks"][0]
         self.assertEqual(handler["command"], str(Path(sys.executable).resolve()))
         self.assertIn("desk_hook.py", handler["args"][0])
@@ -189,6 +224,52 @@ class DeskStateTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
         with self.assertRaises(ValueError): sanitize_event({"hook_event_name": "Stop"})
         with self.assertRaises(ValueError): self.store.handle({"agent": "other"})
+
+    def test_codex_hook_install_preserves_other_hooks_and_is_idempotent(self):
+        existing = {"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "other"}]}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hooks.json"
+            path.write_text(json.dumps(existing), encoding="utf-8")
+            write_codex_hooks(path, 12345)
+            original = path.read_bytes()
+            write_codex_hooks(path, 12345)
+            self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(json.loads(original)["hooks"]["PermissionRequest"][0],
+                         existing["hooks"]["PermissionRequest"][0])
+
+    def test_user_hook_install_merges_both_profiles_and_updates_port(self):
+        unrelated = {"matcher": "Read", "hooks": [{"type": "command", "command": "another-hook"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            claude, codex = home / "claude profile/settings.json", home / "codex profile/hooks.json"
+            original = {"model": "example", "hooks": {"PreToolUse": [unrelated]}}
+            write_atomic(claude, original)
+            original_bytes = claude.read_bytes()
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
+                self.assertEqual(set(install_user_hooks(47824)), {claude, codex})
+                first = claude.read_bytes()
+                install_user_hooks(47824)
+                self.assertEqual(claude.read_bytes(), first)
+                install_user_hooks(47825)
+            result = json.loads(claude.read_bytes())
+            self.assertEqual(result["model"], "example")
+            self.assertEqual(result["hooks"]["PreToolUse"],
+                             [unrelated, *settings(47825)["hooks"]["PreToolUse"]])
+            self.assertEqual(json.loads(codex.read_bytes()), codex_approval_settings(47825))
+            self.assertEqual(claude.with_name("settings.json.agent-desk.bak").read_bytes(), original_bytes)
+
+    def test_user_hook_install_validates_both_files_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            claude, codex = home / "claude/settings.json", home / "codex/hooks.json"
+            write_atomic(claude, {"model": "example"})
+            write_atomic(codex, {"hooks": {"PermissionRequest": False}})
+            original = claude.read_bytes()
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
+                with self.assertRaises(ValueError):
+                    install_user_hooks(47824)
+            self.assertEqual(claude.read_bytes(), original)
+            self.assertFalse(claude.with_name("settings.json.agent-desk.bak").exists())
 
 
 class DeskHTTPTests(unittest.TestCase):
@@ -219,6 +300,29 @@ class DeskHTTPTests(unittest.TestCase):
         self.assertEqual((record["state"], record["agent"]), ("waiting", "claude"))
         self.assertEqual(record["detail"], "curl --token [redacted] https://example.test\nrg --files")
         self.assertNotIn("SECRET", json.dumps(snapshot))
+
+    def test_configured_codex_hook_delivers_waiting_and_interrupt(self):
+        config = codex_approval_settings(self.server.server_port)["hooks"]
+        payload = {"hook_event_name": "PermissionRequest", "session_id": "native-session", "turn_id": "private-turn",
+                   "cwd": "E:/example/project", "tool_name": "Bash",
+                   "tool_input": {"command": "git status --short", "description": "private justification"}}
+
+        def hook_and_fetch():
+            command = config[payload["hook_event_name"]][0]["hooks"][0]["command"]
+            if sys.platform == "win32":
+                command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+            result = subprocess.run(command, shell=sys.platform != "win32", input=json.dumps(payload).encode(),
+                                    capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+            with self.opener.open(self.url + "/status", timeout=2) as response:
+                return json.load(response)["sessions"][0]
+
+        waiting = hook_and_fetch()
+        self.assertEqual((waiting["agent"], waiting["state"], waiting["detail"]),
+                         ("codex", "waiting", "git status --short"))
+        self.assertNotIn("private", json.dumps(waiting))
+        payload["hook_event_name"] = "Interrupt"
+        self.assertEqual(hook_and_fetch()["state"], "done")
 
     def test_reject_browser_requests_and_invalid_body(self):
         for headers, data, code in [({"Origin": "https://example.com"}, b"{}", 403),

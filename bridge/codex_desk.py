@@ -193,7 +193,8 @@ class CodexStatus:
         return self.last_detail if event in DETAIL_EVENTS else (None, "")
 
     def hook(self, name, tool="Tool"):
-        event = {"hook_event_name": name, "session_id": self.thread_id, "cwd": self.cwd, "tool_name": tool}
+        event = {"hook_event_name": name, "session_id": self.thread_id, "cwd": self.cwd,
+                 "turn_id": self.turn_id, "tool_name": tool}
         event = sanitize_event(event, agent="codex")
         _, preview = self.detail(name)
         if preview:
@@ -285,7 +286,10 @@ class CodexFollower:
         if state != self.last_sent or heartbeat:
             # Restore ongoing work after a bridge restart without resetting the turn clock.
             hook = "PostToolUse" if state == self.last_sent and event == "UserPromptSubmit" else event
-            if publish(status.hook(hook, tool)):
+            notice = status.hook(hook, tool)
+            if state == self.last_sent:
+                notice["rollout_heartbeat"] = True
+            if publish(notice):
                 if state != self.last_sent:
                     print(f"Codex status forwarded: {event}", flush=True)
                 self.last_sent = state
@@ -383,7 +387,7 @@ def follow(path, thread_id, port):
 
 
 def codex_sessions_dir():
-    return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "sessions"
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser() / "sessions"
 
 
 def main():

@@ -1,5 +1,7 @@
 # Agent Buddy · Codex LVGL 桌面模拟器实施计划
 
+> 这是初版模拟器的历史计划。当前启动方式见[本地启动说明](../local-start.md)，后续功能见 [Agent Desk 路线图](../agent-desk-roadmap.md)。
+
 ## 目标
 
 在 bruc3van/agent-buddy-esp32 项目中新增一套以 Codex 为主的 LVGL 横屏 UI 和桌面模拟器。当前没有开发板，优先让用户在本机启动模拟器，查看并操作界面。完成模拟器验证后，再接入真实 Codex 状态和 ESP32-S3 硬件。

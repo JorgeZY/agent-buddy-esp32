@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Forward bounded Claude Code status and a sanitized tool preview to localhost.
+"""Forward bounded Claude Code and Codex hook metadata to localhost.
 
 Failure is intentionally a silent success so the display cannot block the CLI.
 """
@@ -16,12 +16,23 @@ MAX_INPUT = 1024 * 1024
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
           "PostToolUseFailure", "PermissionRequest", "Notification", "Stop",
           "StopFailure", "PreCompact", "PostCompact", "SessionEnd")
+CLAUDE_EVENTS = EVENTS + ("PostToolBatch",)
 CODEX_STALE_EVENT = "SessionStale"
 
 
 def accepts_event(agent, name):
-    return (agent in ("claude", "codex") and name in EVENTS
-            or agent == "codex" and name == CODEX_STALE_EVENT)
+    return (agent == "claude" and name in CLAUDE_EVENTS
+            or agent == "codex" and name in (*EVENTS, CODEX_STALE_EVENT))
+
+
+def opaque_id(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:24]
+
+
+def tool_input_id(tool, arguments):
+    if not isinstance(tool, str) or not isinstance(arguments, dict):
+        return ""
+    return opaque_id(json.dumps([tool, arguments], sort_keys=True, separators=(",", ":")))
 
 
 def limited(text, maximum):
@@ -30,15 +41,18 @@ def limited(text, maximum):
     return "".join(c for c in text if c >= " " and c != "\x7f").encode("utf-8")[:maximum].decode("utf-8", "ignore")
 
 
-def sanitize_event(event, agent="claude"):
+def sanitize_event(event, agent="claude", *, native_codex=False):
     if not isinstance(event, dict) or agent not in ("claude", "codex"):
         raise ValueError("bad event")
+    native_codex = native_codex and agent == "codex"
     name = event.get("hook_event_name")
+    if native_codex and name == "Interrupt":
+        name = "Stop"
     sid = event.get("session_id")
     if not accepts_event(agent, name) or not isinstance(sid, str) or not sid or len(sid) > 4096:
         raise ValueError("unsupported event or missing session")
     # The card's session identifier and project label use a hash and a basename.
-    session = agent + "-" + hashlib.sha256(sid.encode()).hexdigest()[:24]
+    session = agent + "-" + opaque_id(sid)
     cwd = event.get("cwd", "")
     project = limited(re.split(r"[/\\]", cwd.rstrip("/\\"))[-1], 127) if isinstance(cwd, str) and cwd else "Unknown project"
     tool = event.get("tool_name", "")
@@ -50,8 +64,22 @@ def sanitize_event(event, agent="claude"):
                    ("permission_prompt", "idle_prompt", "elicitation_dialog", "auth_success") else "",
                "source": event.get("source") if event.get("source") in
                    ("startup", "resume", "clear", "compact") else ""}
+    turn = event.get("turn_id" if agent == "codex" else "prompt_id")
+    if isinstance(turn, str) and 0 < len(turn) <= 4096:
+        payload["turn_id"] = opaque_id(turn)
+    if native_codex:
+        payload["codex_approval_hook"] = True
     arguments = event.get("tool_input")
-    if (name in ("PreToolUse", "PermissionRequest") and isinstance(arguments, dict)
+    if agent == "claude" and name in ("PermissionRequest", "PostToolUse", "PostToolUseFailure"):
+        identifier = tool_input_id(tool, arguments)
+        if identifier:
+            payload["tool_input_id"] = identifier
+    if name == "PostToolBatch" and isinstance(event.get("tool_calls"), list):
+        identifiers = [tool_input_id(call.get("tool_name"), call.get("tool_input"))
+                       for call in event["tool_calls"][:64] if isinstance(call, dict)]
+        payload["completed_tool_inputs"] = [identifier for identifier in identifiers if identifier]
+    if ((name in ("PreToolUse", "PermissionRequest") or (native_codex and name == "PostToolUse"))
+            and isinstance(arguments, dict)
             and not tool.lower().startswith("mcp__")):
         preview = tool_preview(tool, arguments)
         if preview:
@@ -70,7 +98,7 @@ def main():
         raw = sys.stdin.buffer.read(MAX_INPUT + 1)
         if len(raw) > MAX_INPUT:
             return 0
-        event = sanitize_event(json.loads(raw), args.agent)
+        event = sanitize_event(json.loads(raw), args.agent, native_codex=args.agent == "codex")
         req = urllib.request.Request(f"http://127.0.0.1:{args.port}/hook",
                                      data=json.dumps(event, ensure_ascii=False).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})

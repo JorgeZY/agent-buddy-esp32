@@ -9,14 +9,16 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 from codex_desk import codex_sessions_dir, follow_recent
 from desk_detail import display_preview
-from desk_hook import CODEX_STALE_EVENT, EVENTS, accepts_event, limited
+from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, accepts_event, limited
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_SNAPSHOT = HERE / "state" / "desk-live.json"
@@ -28,6 +30,8 @@ USB_CHUNK_PAUSE = .004
 ACTIVE = {"thinking", "working", "waiting"}
 TOOL_EVENTS = {"PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure"}
 DETAIL_EVENTS = TOOL_EVENTS | {"Stop", "StopFailure", "SessionEnd", CODEX_STALE_EVENT}
+CODEX_APPROVAL_HOOKS = ("PermissionRequest", "PostToolUse", "Stop", "Interrupt")
+OPAQUE_ID = re.compile(r"[a-f0-9]{24}")
 TOOL_ACTIONS = {"Bash": "运行命令", "PowerShell": "运行命令", "Read": "阅读文件",
                 "Edit": "修改文件", "Write": "编写文件", "Grep": "搜索代码",
                 "Glob": "搜索文件", "WebFetch": "读取网页", "WebSearch": "搜索资料"}
@@ -36,9 +40,12 @@ TOOL_ACTIONS = {"Bash": "运行命令", "PowerShell": "运行命令", "Read": "�
 def write_atomic(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    temp = None
     try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp", delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
         # Windows readers may briefly deny replacement while their fopen handle
         # is alive. Keep the previous complete snapshot until a retry succeeds.
         for attempt in range(10):
@@ -50,7 +57,8 @@ def write_atomic(path, value):
                     raise
                 time.sleep(.01)
     finally:
-        temp.unlink(missing_ok=True)
+        if temp:
+            temp.unlink(missing_ok=True)
 
 
 def empty_slot(index):
@@ -82,13 +90,18 @@ class DeskStore:
         tool = event.get("tool_name", "Tool")
         if not isinstance(tool, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", tool):
             tool = "Tool"
+        native_codex = agent == "codex" and event.get("codex_approval_hook") is True
+        notification = event.get("notification_type") if name == "Notification" else ""
+        permission_notice = agent == "claude" and notification == "permission_prompt"
+        completion_only = name == "PostToolBatch" or (native_codex and name != "PermissionRequest")
         with self.lock:
             now = self.clock()
             index = next((i for i, s in enumerate(self.slots) if s and s["session_id"] == sid), None)
             if index is None:
                 # Ignore late termination and non-state notifications for unseen
                 # sessions rather than evicting a visible active session.
-                if name in ("SessionEnd", "Notification"):
+                if (name == "SessionEnd" or completion_only
+                        or (name == "Notification" and not permission_notice)):
                     return
                 index = next((i for i, s in enumerate(self.slots) if s is None and empty_slot(i)["agent"] == agent), None)
                 if index is None:
@@ -103,9 +116,15 @@ class DeskStore:
                     index = len(self.slots)
                     self.slots.append(None)
                 self.slots[index] = {**empty_slot(index), "agent": agent, "session_id": sid,
-                                     "elapsed": None, "anchor": now, "seen": now, "tool_name": ""}
+                                     "elapsed": None, "anchor": now, "seen": now, "tool_name": "",
+                                     "approval_turn": "", "approvals": {}}
             s = self.slots[index]
+            if completion_only and not s["approvals"]:
+                return
             self._freeze(s, now)
+            if not self._apply_approval_event(s, event, name, tool, preview, native_codex, notification):
+                s["seen"] = now
+                return
             state, action = s["state"], s["action"]
             if name == "SessionStart":
                 if event.get("source") != "compact" or state not in ACTIVE:
@@ -122,17 +141,16 @@ class DeskStore:
                     state, action = "waiting", "请回到终端回答"
                 else:
                     state, action = "working", TOOL_ACTIONS.get(tool, "调用工具")
-            elif name in ("PostToolUse", "PostCompact"):
+            elif name in ("PostToolUse", "PostToolBatch", "PostCompact"):
                 state, action = "thinking", "继续分析"
             elif name in ("PostToolUseFailure", "StopFailure"):
                 state, action = "error", "工具返回错误" if name == "PostToolUseFailure" else "本轮遇到问题"
-            elif name == "PermissionRequest":
+            elif name == "PermissionRequest" or permission_notice:
                 state, action = "waiting", "请回到终端确认"
             elif name == "Notification":
-                kind = event.get("notification_type")
-                if kind in ("permission_prompt", "elicitation_dialog"):
+                if notification in ("permission_prompt", "elicitation_dialog"):
                     state, action = "waiting", "请回到终端处理"
-                elif kind == "idle_prompt":
+                elif notification == "idle_prompt":
                     state, action = "idle", "等待输入"
                 else:
                     return
@@ -151,6 +169,58 @@ class DeskStore:
             s.update(project=project, state=state, action=action,
                      connected=state != "offline", demo=False, seen=now, anchor=now)
 
+    def _apply_approval_event(self, s, event, name, tool, preview, native_hook, notification):
+        """Apply approval lifecycle events and keep unrelated updates from clearing a wait."""
+        turn = event.get("turn_id", "")
+        if not isinstance(turn, str) or not OPAQUE_ID.fullmatch(turn):
+            turn = ""
+        pending = s["approvals"]
+        claude = s["agent"] == "claude"
+        identifier = event.get("tool_input_id") if claude else None
+        key = (tool, identifier if isinstance(identifier, str) and OPAQUE_ID.fullmatch(identifier) else preview)
+        if name == "PermissionRequest":
+            if turn and s["approval_turn"] and turn != s["approval_turn"]:
+                pending.clear()
+            pending.pop(("Tool", ""), None)
+            s["approval_turn"] = turn
+            pending[key] = s["detail"] if not key[1] and s["tool_name"] == tool else preview
+            return True
+        if claude and notification == "permission_prompt":
+            if pending:
+                return False
+            s["approval_turn"] = turn
+            pending[("Tool", "")] = ""
+            return True
+        if not pending:
+            return True
+        if name == "UserPromptSubmit" and turn and turn == s["approval_turn"]:
+            # Approvals can arrive before the bridge first observes the prompt.
+            s["elapsed"] = 0.0
+            return False
+        if name in ("UserPromptSubmit", "SessionEnd", CODEX_STALE_EVENT):
+            pending.clear()
+            return True
+        if turn and s["approval_turn"] and turn != s["approval_turn"]:
+            return False
+        if (name in ("Stop", "StopFailure") or (claude and notification == "idle_prompt")
+                or (name == "SessionStart" and event.get("source") in ("startup", "resume", "clear"))):
+            pending.clear()
+        elif name == "PostToolBatch":
+            completed = event.get("completed_tool_inputs")
+            if isinstance(completed, list):
+                identifiers = {value for value in completed if isinstance(value, str) and OPAQUE_ID.fullmatch(value)}
+                for pending_key in list(pending):
+                    if pending_key[1] in identifiers or pending_key == ("Tool", ""):
+                        pending.pop(pending_key)
+        elif name in ("PostToolUse", "PostToolUseFailure") and event.get("rollout_heartbeat") is not True:
+            if claude and tool == "Tool" and len(pending) == 1:
+                pending.clear()
+            elif native_hook or claude:
+                pending.pop(key if key in pending else (tool, ""), None)
+            else:
+                pending.clear()
+        return not pending
+
     def _freeze(self, s, now):
         if s["state"] in ACTIVE and s["elapsed"] is not None:
             # Once event freshness expires the bridge stops claiming active time.
@@ -161,6 +231,7 @@ class DeskStore:
     def _refresh(self, s, now):
         self._freeze(s, now)
         if s["state"] != "offline" and now - s["seen"] > self.event_timeout:
+            s["approvals"].clear()
             s.update(state="offline", connected=False, action="实时状态未知")
 
     def snapshot(self, epoch_ms=None):
@@ -173,7 +244,10 @@ class DeskStore:
                     continue
                 self._refresh(s, now)
                 record = {key: s[key] for key in ("agent", "session_id", "project", "state", "action", "detail", "connected", "demo")}
-                if not record["detail"] and s["tool_name"]:
+                if s["approvals"]:
+                    (tool, _), preview = next(reversed(s["approvals"].items()))
+                    record["detail"] = preview or ("Tool: " + tool if tool != "Tool" else "")
+                elif not record["detail"] and s["tool_name"]:
                     record["detail"] = "Tool: " + s["tool_name"]
                 record["elapsed_seconds"] = min(31536000, max(0, int(s["elapsed"]))) if s["elapsed"] is not None else None
                 records.append(record)
@@ -189,6 +263,7 @@ class DeskStore:
             for s in self.slots:
                 if s:
                     self._freeze(s, now)
+                    s["approvals"].clear()
                     s.update(state="offline", connected=False, action="连接已断开")
 
 
@@ -256,7 +331,99 @@ def settings(port=47824):
     handler = {"type": "command", "command": str(Path(sys.executable).resolve()),
                "args": [str(HERE / "desk_hook.py"), "--agent", "claude", "--port", str(port)],
                "timeout": 2}
-    return {"hooks": {event: [{"hooks": [handler.copy()]}] for event in EVENTS}}
+    return {"hooks": {event: [{"hooks": [handler.copy()]}] for event in CLAUDE_EVENTS}}
+
+
+def codex_approval_settings(port=47824):
+    args = [str(Path(sys.executable).resolve()), str(HERE / "desk_hook.py"),
+            "--agent", "codex", "--port", str(port)]
+    command = shlex.join(args)
+    if os.name == "nt":
+        command = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    handler = {"type": "command", "command": command, "timeout": 1}
+    return {"hooks": {event: [{"hooks": [handler.copy()]}] for event in CODEX_APPROVAL_HOOKS}}
+
+
+def read_optional(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def matches_registration(candidate, generated):
+    if not isinstance(candidate, dict) or candidate.keys() != generated.keys():
+        return False
+    handlers = candidate.get("hooks")
+    if not isinstance(handlers, list) or len(handlers) != 1 or not isinstance(handlers[0], dict):
+        return False
+    previous, current = handlers[0], generated["hooks"][0]
+    if "args" in current:
+        args = previous.get("args")
+        if not isinstance(args, list) or not args or not str(args[-1]).isdecimal():
+            return False
+        return {**previous, "args": [*args[:-1], current["args"][-1]]} == current
+    command = previous.get("command")
+    if not isinstance(command, str):
+        return False
+    prefix, _, port = command.rpartition(" ")
+    return (port.strip("'").isdecimal()
+            and {**previous, "command": prefix + " " + current["command"].rsplit(" ", 1)[1]} == current)
+
+
+def merge_hook_groups(current, registration, source):
+    if not isinstance(current, dict) or not isinstance(current.get("hooks", {}), dict):
+        raise ValueError(f"Invalid hooks file: {source}")
+    hooks = current.setdefault("hooks", {})
+    changed = False
+    for event, groups in registration["hooks"].items():
+        existing = hooks.setdefault(event, [])
+        if not isinstance(existing, list):
+            raise ValueError(f"Invalid {event} hooks in {source}")
+        for group in groups:
+            if group in existing:
+                continue
+            for i, candidate in enumerate(existing):
+                if matches_registration(candidate, group):
+                    existing[i] = group
+                    break
+            else:
+                existing.append(group)
+            changed = True
+    return changed
+
+
+def write_codex_hooks(path, port):
+    original = read_optional(path)
+    current = json.loads(original) if original is not None else {}
+    if merge_hook_groups(current, codex_approval_settings(port), path):
+        write_atomic(path, current)
+
+
+def install_user_hooks(port):
+    claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    registrations = {claude_home.resolve() / "settings.json": settings(port),
+                     codex_sessions_dir().parent.resolve() / "hooks.json": codex_approval_settings(port)}
+    plans = []
+    for path, registration in registrations.items():
+        original = read_optional(path)
+        current = json.loads(original) if original is not None else {}
+        if merge_hook_groups(current, registration, path):
+            plans.append((path, original, current))
+    for path, original, current in plans:
+        if read_optional(path) != original:
+            raise ValueError(f"Settings changed during setup: {path}. Run setup again.")
+        if original is not None:
+            backup = path.with_name(path.name + ".agent-desk.bak")
+            try:
+                fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(original)
+        write_atomic(path, current)
+    return tuple(registrations)
 
 
 class DeskDevice:
@@ -338,7 +505,11 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=47824)
     p.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     p.add_argument("--event-timeout", type=int, default=120)
-    p.add_argument("--write-settings", type=Path, help="Only generate a Claude --settings file; no global config edit")
+    config = p.add_mutually_exclusive_group()
+    config.add_argument("--write-settings", type=Path, help="Only generate a Claude --settings file; no global config edit")
+    config.add_argument("--write-codex-hooks", type=Path, help="Merge the Codex approval hooks into the given hooks.json")
+    config.add_argument("--install-user-hooks", action="store_true",
+                        help="Merge Agent Desk hooks into the current user's Claude Code and Codex settings")
     p.add_argument("--simulator", type=Path, help="Run desktop renderer as a managed child")
     p.add_argument("--serial-port", help="Send live status over USB to an Agent Desk device, e.g. COM3")
     p.add_argument("--codex-auto", action="store_true", help="Track recent local interactive Codex sessions")
@@ -349,6 +520,20 @@ def main(argv=None):
     if args.write_settings:
         write_atomic(args.write_settings, settings(args.port))
         print(str(args.write_settings.resolve()))
+        return 0
+    if args.write_codex_hooks:
+        try:
+            write_codex_hooks(args.write_codex_hooks, args.port)
+        except (OSError, ValueError) as error:
+            p.error(str(error))
+        print(str(args.write_codex_hooks.resolve()))
+        return 0
+    if args.install_user_hooks:
+        try:
+            for path in install_user_hooks(args.port):
+                print(path)
+        except (OSError, ValueError) as error:
+            p.error(str(error))
         return 0
     if args.simulator and not args.simulator.is_file():
         p.error("Simulator executable missing. Run start-simulator.cmd first to build it.")

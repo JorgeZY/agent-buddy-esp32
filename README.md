@@ -14,9 +14,23 @@
 
 </div>
 
-## 它能做什么
+## Agent Desk · JC4827W543C
 
-本地新增 [Agent Desk LVGL 像素界面](simulator/README.md)：按 JC4827W543C 的 480×272 横屏设计，支持 Codex / Claude 三会话与七状态动画。运行 `start-simulator.cmd` 查看演示；[Claude Code 实时接入](docs/claude-code-live.md) 使用独立桌面桥接。这套新版 LVGL UI 尚未烧录到实物板，以下原项目固件功能与实拍沿用原说明。
+Agent Desk 的 480×272 LVGL 界面在桌面模拟器和 JC4827W543C 电容触摸屏上共用。它按项目和会话分别显示 Codex 与 Claude Code 的状态、本轮耗时和最近一次可展示的工具调用。两种角色各有七种状态动画。
+
+会话列表每页三张卡，最多保留 30 条记录。顶栏的「全部／仅在线」可以切换是否显示离线会话。待确认时可以从卡片查看工具调用，并回到发出请求的窗口处理。
+
+| Windows 入口 | 用途 |
+| --- | --- |
+| `start-simulator.cmd` | 构建并打开桌面演示，使用内置会话 |
+| `start-agent-desk-live.cmd` | 启动本机桥接和实时桌面预览 |
+| `start-agent-desk-usb.cmd` | 将实时状态发送到已刷入 Agent Desk 固件的 JC4827W543C |
+
+首次使用请查看 [Windows 开发环境](docs/windows-dev.md) 和 [Codex 与 Claude Code 实时接入](docs/claude-code-live.md)。
+
+## 原版 Agent Buddy 功能
+
+下列功能、截图、一键安装和 Wi-Fi 配对适用于 `agent_buddy/` 原版固件。原版使用独立的电脑桥接和预编译固件。
 
 - **一眼看到 Agent 在干嘛**：Claude 的 Clawd 和 Codex 的云朵小机器人在像素书桌前，DeepSeek 的小鲸鱼住在墙上的鱼缸里。它们在思考、写代码、运行命令、等你确认、完成或出错时，各有一套动画。首页底部三张卡固定对应三个 Agent，显示状态、用时和额度；桌上的显示器显示正在跑的命令或正在改的文件。
 - **知道它具体在做什么**：Buddy 页显示正在跑的命令、等你确认的内容和所在项目；空闲时显示上次完成是多久前、用了多久。等你确认、完成、出错时，任何页面都会滑出一条通知。
@@ -169,6 +183,7 @@ flowchart LR
 
 ## 文档
 
+- [Agent Desk 本地启动](docs/local-start.md)、[模拟器](simulator/README.md)、[实时接入与真机](docs/claude-code-live.md)、[功能路线图](docs/agent-desk-roadmap.md)
 - [使用手册](docs/使用手册.md)：每个功能的详细说明，包括状态动画、声音、雷达判断规则、待机时钟、电池、调试接口和自己编译固件。
 - [无线通讯方案](docs/无线通讯方案.md)：Wi-Fi 链路的协议、配对、安全和多台电脑的规则。
 - [外壳打印说明](case/打印说明.md)、[组装清单](case/组装清单.md)
@@ -176,15 +191,16 @@ flowchart LR
 ## 目录
 
 ```
-agent_buddy/   固件（Arduino，ESP32-S3）
-bridge/        电脑端：bridge 守护进程、buddy 管理工具、hooks
-firmware/      预编译固件，buddy flash 用
-case/          3D 打印外壳：参数化模型和 STL
-docs/          使用手册、设计文档、README 用的图片
-tools/         生成喜鹊动画帧和品牌图标的脚本
-promo/         宣传片的 Blender 场景和合成脚本
-touch_test/    屏幕 + 触摸最小测试程序
-setup.sh / setup.cmd   一键配置入口
+agent_desk_device/  Agent Desk 真机固件（JC4827W543C）
+simulator/          Agent Desk 桌面模拟器、共用 LVGL 界面、字体与测试
+agent_buddy/        原版 Agent Buddy 固件
+firmware/           原版预编译固件，供 buddy flash 使用
+bridge/             两套固件的电脑端桥接、hooks 和管理工具
+case/               3D 打印外壳、参数化模型和 STL
+docs/               使用手册、路线图、历史记录和 README 图片
+tools/              开发环境、真机构建和素材生成脚本
+promo/              宣传片的 Blender 场景和合成脚本
+tools/touch_test/   屏幕和触摸测试程序
 ```
 
 ## 致谢

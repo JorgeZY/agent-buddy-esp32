@@ -5,6 +5,7 @@ __pycache__/
 
 # Project-local Windows development tools and download cache
 /.tools/
+/.codex/hooks.json
 
 # 运行时数据：日志、额度缓存
 bridge/state/

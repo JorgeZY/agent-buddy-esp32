@@ -1,0 +1,7 @@
+#ifndef AGENT_FILTER_LABELS_H
+#define AGENT_FILTER_LABELS_H
+
+#define AGENT_FILTER_LABEL_ALL "全部"
+#define AGENT_FILTER_LABEL_ONLINE "仅在线"
+
+#endif

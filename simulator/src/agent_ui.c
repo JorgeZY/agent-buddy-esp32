@@ -1,4 +1,5 @@
 #include "agent_ui.h"
+#include "agent_filter_labels.h"
 #include "utf8.h"
 #include "pixel_animation.h"
 #include "agent_theme.h"
@@ -9,6 +10,7 @@
 #error "Agent Desk requires exactly LVGL 9.2.2"
 #endif
 
+LV_FONT_DECLARE(agent_font_12)
 LV_FONT_DECLARE(agent_font_16)
 LV_FONT_DECLARE(agent_font_24)
 LV_FONT_DECLARE(agent_pixel_7)
@@ -27,6 +29,10 @@ enum {
     STAGE_GRID_COLUMNS = 7,
     STAGE_GRID_ROWS = 6,
     SESSION_PROJECT_WIDTH = 128,
+    SESSION_COUNT_WIDTH = 65,
+    SESSION_PAGER_WIDTH = 68,
+    SESSION_HEADER_HEIGHT = 26,
+    SESSION_CARD_HEIGHT = 81,
     HERO_CONTEXT_WIDTH = 294,
     ACTION_WIDTH = 210,
     PREVIEW_WIDTH = 270,
@@ -44,8 +50,8 @@ struct agent_ui {
     lv_obj_t *stage_grid[STAGE_GRID_COLUMNS + STAGE_GRID_ROWS];
     lv_obj_t *context, *title, *clock_label, *elapsed, *clock_rule;
     lv_obj_t *action_button, *action, *preview, *action_details, *action_arrow;
-    lv_obj_t *sessions, *offline_filter, *offline_filter_text;
-    lv_obj_t *pager, *page_prev, *page_next, *page_index, *prev_arrow, *next_arrow;
+    lv_obj_t *session_summary, *sessions, *offline_filter, *offline_filter_thumb, *offline_filter_text;
+    lv_obj_t *pager, *page_divider, *page_prev, *page_next, *page_index, *prev_arrow, *next_arrow;
     session_card_t cards[AGENT_SESSION_COUNT];
     lv_obj_t *overlay, *dialog, *dialog_title, *modal_context, *modal_detail, *modal_scroll;
     lv_obj_t *modal_close, *modal_close_text;
@@ -53,8 +59,8 @@ struct agent_ui {
     uint64_t last_frame;
     int last_state, last_provider;
     size_t visible_indices[AGENT_SESSION_LIMIT];
-    size_t visible_count, last_selected_position, session_page;
-    bool hide_offline;
+    size_t session_total, visible_count, session_page;
+    bool show_initial_selection;
 };
 
 static bool glyph_exists(const lv_font_t *font, uint32_t cp)
@@ -239,15 +245,12 @@ static void set_visible(lv_obj_t *obj, bool visible)
     else if (!visible && !hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void set_session_context(lv_obj_t *obj, const agent_session_t *session, int width)
+static void set_project_name(lv_obj_t *obj, const agent_session_t *session, int width)
 {
-    char prefix[24], project[sizeof(session->project)], text[sizeof(prefix) + sizeof(project)];
-    snprintf(prefix, sizeof(prefix), "%s / ", agent_provider_name(session->agent));
-    int prefix_width = lv_text_get_width(prefix, (uint32_t)strlen(prefix), &agent_font_16, 0);
-    agent_ui_fit_project_name(project, sizeof(project), session->project[0] ? session->project : "未知项目",
-                              width - prefix_width);
-    snprintf(text, sizeof(text), "%s%s", prefix, project);
-    set_text(obj, text);
+    char project[sizeof(session->project)];
+    const char *name = session->project[0] ? session->project : "未知项目";
+    agent_ui_fit_project_name(project, sizeof(project), name, width);
+    set_text(obj, project);
 }
 
 static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
@@ -277,14 +280,22 @@ static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
     set_color(ui->preview, theme->muted);
     set_color(ui->action_details, accent);
     set_color(ui->action_arrow, accent);
-    set_color(ui->sessions, theme->muted);
+    set_bg(ui->session_summary, theme->panel);
+    border(ui->session_summary, edge);
+    set_color(ui->sessions, theme->text);
+    set_bg(ui->page_divider, edge);
+    set_bg(ui->offline_filter, theme->panel);
+    border(ui->offline_filter, theme->edge);
+    set_style_color(ui->offline_filter, LV_STYLE_BG_COLOR,
+                    agent_theme_mix(theme->brand, theme->panel, 72), LV_STATE_CHECKED);
+    set_style_color(ui->offline_filter, LV_STYLE_BORDER_COLOR, theme->brand, LV_STATE_CHECKED);
     set_style_color(ui->offline_filter, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
-    set_bg(ui->page_prev, theme->panel);
-    set_bg(ui->page_next, theme->panel);
+    set_style_color(ui->offline_filter, LV_STYLE_BG_COLOR,
+                    agent_theme_mix(theme->brand, theme->panel, 104), LV_STATE_CHECKED | LV_STATE_PRESSED);
+    set_bg(ui->offline_filter_thumb, agent_theme_mix(theme->text, theme->brand, 190));
+    set_color(ui->offline_filter_text, theme->text);
     set_style_color(ui->page_prev, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
     set_style_color(ui->page_next, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
-    border(ui->page_prev, edge);
-    border(ui->page_next, edge);
     set_color(ui->page_index, theme->text);
     set_bg(ui->overlay, theme->ink);
     set_bg(ui->dialog, theme->panel);
@@ -312,29 +323,48 @@ static void on_card(lv_event_t *event)
     for (size_t i = 0; i < AGENT_SESSION_COUNT; ++i) {
         if (lv_event_get_target(event) == ui->cards[i].body) {
             const agent_session_t *session = agent_ui_session_on_page(ui, i);
-            if (session && (!ui->hide_offline || session->connected))
+            if (session && (!agent_ui_hides_offline(ui) || session->connected))
                 ui->model->selected = (size_t)(session - ui->model->sessions);
             return;
         }
     }
 }
 
+static void step_session_page(agent_ui_t *ui, bool forward)
+{
+    if (forward && ui->session_page < last_session_page(ui)) ++ui->session_page;
+    if (!forward && ui->session_page) --ui->session_page;
+}
+
 static void on_page(lv_event_t *event)
 {
     agent_ui_t *ui = lv_event_get_user_data(event);
-    if (lv_event_get_target(event) == ui->page_prev) {
-        if (ui->session_page) --ui->session_page;
-    } else if (ui->session_page < last_session_page(ui)) {
-        ++ui->session_page;
-    }
+    step_session_page(ui, lv_event_get_target(event) == ui->page_next);
+}
+
+static void on_card_swipe(lv_event_t *event)
+{
+    lv_indev_t *indev = lv_event_get_param(event);
+    if (!indev) return;
+    lv_dir_t direction = lv_indev_get_gesture_dir(indev);
+    if (direction == LV_DIR_LEFT || direction == LV_DIR_RIGHT)
+        step_session_page(lv_event_get_user_data(event), direction == LV_DIR_LEFT);
+    lv_indev_wait_release(indev);
+}
+
+static void update_filter_switch(agent_ui_t *ui)
+{
+    bool online = agent_ui_hides_offline(ui);
+    set_text(ui->offline_filter_text, online ? AGENT_FILTER_LABEL_ONLINE : AGENT_FILTER_LABEL_ALL);
+    lv_obj_align(ui->offline_filter_thumb, online ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, online ? -3 : 3, 0);
+    lv_obj_align(ui->offline_filter_text, online ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, online ? 2 : -2, 0);
 }
 
 static void on_filter(lv_event_t *event)
 {
     agent_ui_t *ui = lv_event_get_user_data(event);
-    ui->hide_offline = !ui->hide_offline;
+    update_filter_switch(ui);
     ui->session_page = 0;
-    ui->last_selected_position = AGENT_SESSION_LIMIT;
 }
 
 static void on_open(lv_event_t *event) { agent_ui_details(lv_event_get_user_data(event), true); }
@@ -360,8 +390,7 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     ui->model = model;
     ui->last_state = -1;
     ui->last_provider = -1;
-    ui->last_selected_position = AGENT_SESSION_LIMIT;
-    ui->session_page = model->selected / AGENT_SESSION_COUNT;
+    ui->show_initial_selection = model->selected != 0;
     ui->last_frame = UINT64_MAX;
     ui->root = box(parent, 0, 0, 480, 272, BG);
     ui->brand = box(ui->root, 12, 8, 24, 22, PANEL);
@@ -369,17 +398,49 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     ui->brand_prompt = label(ui->brand, 0, 7, 24, &agent_pixel_7, TEXT, ">_");
     lv_obj_set_style_text_align(ui->brand_prompt, LV_TEXT_ALIGN_CENTER, 0);
     ui->brand_title = label(ui->root, 44, 12, 126, &agent_pixel_14, TEXT, "AGENT DESK");
-    ui->offline_filter = panel(ui->root, 176, 5, 100, 29, PANEL);
-    ui->offline_filter_text = label(ui->offline_filter, 0, 2, 98, &agent_font_16, TEXT, "");
+    ui->offline_filter = panel(ui->root, 176, 6, 86, 26, PANEL);
+    lv_obj_set_style_radius(ui->offline_filter, 9, 0);
+    lv_obj_set_ext_click_area(ui->offline_filter, 4);
+    lv_obj_add_flag(ui->offline_filter, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CHECKABLE);
+    lv_obj_add_event_cb(ui->offline_filter, on_filter, LV_EVENT_VALUE_CHANGED, ui);
+    ui->offline_filter_thumb = box(ui->offline_filter, 0, 0, 16, 16, TEXT);
+    lv_obj_set_style_radius(ui->offline_filter_thumb, 5, 0);
+    ui->offline_filter_text = label(ui->offline_filter, 0, 0, 58, &agent_font_12, TEXT, "");
     lv_obj_set_style_text_align(ui->offline_filter_text, LV_TEXT_ALIGN_CENTER, 0);
-    clickable(ui->offline_filter, on_filter, ui);
+    update_filter_switch(ui);
+
+    ui->session_summary = panel(ui->root, 270, 6, SESSION_COUNT_WIDTH, SESSION_HEADER_HEIGHT, PANEL);
+    ui->sessions = label(ui->session_summary, 2, 0, SESSION_COUNT_WIDTH - 4, &agent_font_12, TEXT, "");
+    lv_obj_set_style_text_align(ui->sessions, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(ui->sessions, LV_ALIGN_LEFT_MID, 2, 0);
+    ui->pager = box(ui->session_summary, SESSION_COUNT_WIDTH - 2, 0,
+                    SESSION_PAGER_WIDTH, SESSION_HEADER_HEIGHT - 2, BG);
+    lv_obj_set_style_bg_opa(ui->pager, LV_OPA_TRANSP, 0);
+    ui->page_divider = box(ui->pager, 0, 5, 1, 14, EDGE);
+    ui->page_prev = box(ui->pager, 1, 0, 16, SESSION_HEADER_HEIGHT - 2, PANEL);
+    ui->page_next = box(ui->pager, 51, 0, 17, SESSION_HEADER_HEIGHT - 2, PANEL);
+    lv_obj_set_style_bg_opa(ui->page_prev, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(ui->page_next, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(ui->page_prev, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(ui->page_next, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(ui->page_prev, 4);
+    lv_obj_set_ext_click_area(ui->page_next, 4);
+    ui->prev_arrow = label(ui->page_prev, 0, 0, 16, &agent_font_12, TEXT, "<");
+    ui->next_arrow = label(ui->page_next, 0, 0, 17, &agent_font_12, TEXT, ">");
+    lv_obj_set_style_text_align(ui->prev_arrow, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(ui->next_arrow, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(ui->prev_arrow);
+    lv_obj_center(ui->next_arrow);
+    clickable(ui->page_prev, on_page, ui);
+    clickable(ui->page_next, on_page, ui);
+    ui->page_index = label(ui->pager, 17, 0, 34, &agent_font_12, TEXT, "");
+    lv_obj_set_style_text_align(ui->page_index, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(ui->page_index, LV_ALIGN_LEFT_MID, 17, 0);
+
     ui->connection_dot = box(ui->root, 408, 17, 5, 5, CONNECTED);
     lv_obj_set_style_radius(ui->connection_dot, LV_RADIUS_CIRCLE, 0);
     ui->connection = label(ui->root, 392, 8, 76, &agent_font_16, CONNECTED, "已连接");
     lv_obj_set_style_text_align(ui->connection, LV_TEXT_ALIGN_RIGHT, 0);
-    ui->demo_mode = label(ui->root, 368, 8, 100, &agent_font_16, MUTED, "");
-    lv_obj_set_style_text_align(ui->demo_mode, LV_TEXT_ALIGN_RIGHT, 0);
-
     ui->hero = panel(ui->root, 12, 38, 456, 140, PANEL);
     ui->stage = box(ui->hero, 4, 4, 130, 130, PANEL);
     lv_obj_set_style_radius(ui->stage, 4, 0);
@@ -395,6 +456,8 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     clickable(ui->stage, on_open, ui);
 
     ui->context = label(ui->hero, 149, 3, HERO_CONTEXT_WIDTH, &agent_font_16, MUTED, "");
+    ui->demo_mode = label(ui->hero, 343, 3, 100, &agent_font_16, MUTED, "");
+    lv_obj_set_style_text_align(ui->demo_mode, LV_TEXT_ALIGN_RIGHT, 0);
     ui->title = label(ui->hero, 149, 30, 169, &agent_font_24, TEXT, "");
     ui->clock_rule = box(ui->hero, 324, 31, 1, 34, EDGE);
     ui->clock_label = label(ui->hero, 332, 24, 111, &agent_font_16, MUTED, "");
@@ -409,28 +472,20 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     ui->preview = label(ui->action_button, 10, 26, PREVIEW_WIDTH, &agent_font_16, MUTED, "");
     clickable(ui->action_button, on_open, ui);
 
-    ui->sessions = label(ui->root, 12, 183, 120, &agent_font_16, MUTED, "");
-    ui->pager = box(ui->root, 322, 179, 146, 29, BG);
-    lv_obj_set_style_bg_opa(ui->pager, LV_OPA_TRANSP, 0);
-    ui->page_prev = panel(ui->pager, 0, 0, 42, 29, PANEL);
-    ui->page_next = panel(ui->pager, 104, 0, 42, 29, PANEL);
-    ui->prev_arrow = label(ui->page_prev, 0, 7, 40, &agent_pixel_14, TEXT, "<");
-    ui->next_arrow = label(ui->page_next, 0, 7, 40, &agent_pixel_14, TEXT, ">");
-    lv_obj_set_style_text_align(ui->prev_arrow, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_align(ui->next_arrow, LV_TEXT_ALIGN_CENTER, 0);
-    clickable(ui->page_prev, on_page, ui);
-    clickable(ui->page_next, on_page, ui);
-    ui->page_index = label(ui->pager, 44, 2, 58, &agent_font_16, TEXT, "");
-    lv_obj_set_style_text_align(ui->page_index, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *card_strip = box(ui->root, 12, 184, 456, SESSION_CARD_HEIGHT, BG);
+    lv_obj_set_style_bg_opa(card_strip, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(card_strip, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(card_strip, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(card_strip, on_card_swipe, LV_EVENT_GESTURE, ui);
 
     for (size_t i = 0; i < AGENT_SESSION_COUNT; ++i) {
-        int x = 12 + (int)i * 154;
+        int x = (int)i * 154;
         session_card_t *card = &ui->cards[i];
-        card->body = panel(ui->root, x, 211, 148, 54, PANEL);
-        card->provider = label(card->body, 9, 5, SESSION_PROJECT_WIDTH, &agent_pixel_7, MUTED, "");
-        card->project = label(card->body, 9, 11, SESSION_PROJECT_WIDTH, &agent_font_16, TEXT, "");
-        card->state = label(card->body, 9, 30, 56, &agent_font_16, TEXT, "");
-        card->elapsed = label(card->body, 66, 30, 71, &agent_font_16, MUTED, "");
+        card->body = panel(card_strip, x, 0, 148, SESSION_CARD_HEIGHT, PANEL);
+        card->provider = label(card->body, 9, 9, SESSION_PROJECT_WIDTH, &agent_pixel_7, MUTED, "");
+        card->project = label(card->body, 9, 21, SESSION_PROJECT_WIDTH, &agent_font_16, TEXT, "");
+        card->state = label(card->body, 9, 53, 56, &agent_font_16, TEXT, "");
+        card->elapsed = label(card->body, 66, 53, 71, &agent_font_16, MUTED, "");
         lv_obj_set_style_text_align(card->elapsed, LV_TEXT_ALIGN_RIGHT, 0);
         clickable(card->body, on_card, ui);
     }
@@ -463,47 +518,62 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     return ui;
 }
 
+typedef enum { CARD_RUNNING, CARD_ONLINE, CARD_DONE, CARD_OFFLINE } card_priority_t;
+
+static card_priority_t card_priority(const agent_session_t *session)
+{
+    if (!session->connected || session->state == AGENT_OFFLINE) return CARD_OFFLINE;
+    if (agent_session_running(session)) return CARD_RUNNING;
+    if (session->state == AGENT_DONE) return CARD_DONE;
+    return CARD_ONLINE;
+}
+
 static void update_session_view(agent_ui_t *ui)
 {
     size_t count = agent_model_session_count(ui->model);
     if (ui->model->selected >= count) ui->model->selected = 0;
     size_t selected_position = AGENT_SESSION_LIMIT;
     ui->visible_count = 0;
+    ui->session_total = 0;
+    card_priority_t priorities[AGENT_SESSION_LIMIT];
     for (size_t i = 0; i < count; ++i) {
-        if (ui->hide_offline && !ui->model->sessions[i].connected) continue;
-        if (i == ui->model->selected) selected_position = ui->visible_count;
-        ui->visible_indices[ui->visible_count++] = i;
+        const agent_session_t *session = &ui->model->sessions[i];
+        if (session->session_id[0] && strncmp(session->session_id, "offline-", 8)) ++ui->session_total;
+        priorities[i] = card_priority(session);
+    }
+    card_priority_t last_priority = agent_ui_hides_offline(ui) ? CARD_DONE : CARD_OFFLINE;
+    for (card_priority_t priority = CARD_RUNNING; priority <= last_priority; ++priority) {
+        for (size_t i = 0; i < count; ++i) {
+            if (priorities[i] != priority) continue;
+            if (i == ui->model->selected) selected_position = ui->visible_count;
+            ui->visible_indices[ui->visible_count++] = i;
+        }
     }
 
-    /* Follow a moved selection if the user was looking at its page. */
-    if (selected_position < ui->visible_count && ui->last_selected_position < AGENT_SESSION_LIMIT &&
-        ui->session_page == ui->last_selected_position / AGENT_SESSION_COUNT)
+    if (ui->show_initial_selection && selected_position < ui->visible_count)
         ui->session_page = selected_position / AGENT_SESSION_COUNT;
+    ui->show_initial_selection = false;
     size_t last_page = last_session_page(ui);
     if (ui->session_page > last_page) ui->session_page = last_page;
     if (selected_position == AGENT_SESSION_LIMIT) {
         agent_ui_details(ui, false);
-        if (ui->visible_count) {
-            selected_position = ui->session_page * AGENT_SESSION_COUNT;
-            ui->model->selected = ui->visible_indices[selected_position];
-        }
+        if (ui->visible_count) ui->model->selected = ui->visible_indices[ui->session_page * AGENT_SESSION_COUNT];
     }
-    ui->last_selected_position = selected_position;
 }
 
 static void update_session_cards(agent_ui_t *ui, uint64_t now, const agent_theme_t *theme)
 {
     size_t last_page = last_session_page(ui);
-    char page_text[16];
-    snprintf(page_text, sizeof(page_text), "会话  %u", (unsigned)ui->visible_count);
+    char page_text[24];
+    if (agent_ui_hides_offline(ui) && ui->visible_count != ui->session_total)
+        snprintf(page_text, sizeof(page_text), "会话%u/%u", (unsigned)ui->visible_count, (unsigned)ui->session_total);
+    else snprintf(page_text, sizeof(page_text), "会话 %u", (unsigned)ui->session_total);
     set_text(ui->sessions, page_text);
-    set_text(ui->offline_filter_text, ui->hide_offline ? "显示离线" : "只看在线");
-    set_color(ui->offline_filter_text, ui->hide_offline ? theme->text : theme->muted);
-    set_bg(ui->offline_filter, ui->hide_offline ? agent_theme_mix(theme->brand, theme->panel, 36) : theme->panel);
-    border(ui->offline_filter, ui->hide_offline ? theme->brand : theme->edge);
+    int summary_width = SESSION_COUNT_WIDTH + (last_page ? SESSION_PAGER_WIDTH : 0);
+    if (lv_obj_get_width(ui->session_summary) != summary_width) lv_obj_set_width(ui->session_summary, summary_width);
     set_visible(ui->pager, last_page > 0);
     if (last_page) {
-        snprintf(page_text, sizeof(page_text), "%u / %u", (unsigned)ui->session_page + 1, (unsigned)last_page + 1);
+        snprintf(page_text, sizeof(page_text), "%u/%u", (unsigned)ui->session_page + 1, (unsigned)last_page + 1);
         set_text(ui->page_index, page_text);
         set_color(ui->prev_arrow, ui->session_page > 0 ? theme->text : theme->edge);
         set_color(ui->next_arrow, ui->session_page < last_page ? theme->text : theme->edge);
@@ -516,12 +586,10 @@ static void update_session_cards(agent_ui_t *ui, uint64_t now, const agent_theme
         if (!session) continue;
         const agent_theme_t *card_theme = agent_theme_get(session->agent);
         bool focused = session == &ui->model->sessions[ui->model->selected];
-        char project[sizeof(session->project)], elapsed[32];
-        agent_ui_fit_project_name(project, sizeof(project), session->project[0] ? session->project : "未知项目",
-                                  SESSION_PROJECT_WIDTH);
+        char elapsed[32];
         agent_format_elapsed(elapsed, sizeof(elapsed), session, now);
         set_text(card->provider, session->agent == AGENT_CLAUDE ? "CLAUDE CODE" : "CODEX");
-        set_text(card->project, project);
+        set_project_name(card->project, session, SESSION_PROJECT_WIDTH);
         set_text(card->state, agent_state_short(session->state));
         set_text(card->elapsed, elapsed);
 
@@ -559,10 +627,7 @@ void agent_ui_update(agent_ui_t *ui, uint64_t now, bool playing)
     set_text(ui->connection, connection_text);
     set_color(ui->connection, connection_color);
     set_bg(ui->connection_dot, connection_color);
-    int connection_right = s->demo ? 358 : 468;
-    int connection_x = connection_right - 76;
-    int dot_x = connection_right - lv_text_get_width(connection_text, (uint32_t)strlen(connection_text), &agent_font_16, 0) - 10;
-    if (lv_obj_get_x(ui->connection) != connection_x) lv_obj_set_x(ui->connection, connection_x);
+    int dot_x = 458 - lv_text_get_width(connection_text, (uint32_t)strlen(connection_text), &agent_font_16, 0);
     if (lv_obj_get_x(ui->connection_dot) != dot_x) lv_obj_set_x(ui->connection_dot, dot_x);
     set_visible(ui->demo_mode, s->demo);
     if (s->demo) {
@@ -571,7 +636,7 @@ void agent_ui_update(agent_ui_t *ui, uint64_t now, bool playing)
     }
     if (has_session) {
         char compact[512], elapsed[32];
-        set_session_context(ui->context, s, HERO_CONTEXT_WIDTH);
+        set_project_name(ui->context, s, s->demo ? HERO_CONTEXT_WIDTH - 106 : HERO_CONTEXT_WIDTH);
         const char *action = s->action[0] ? s->action : "未知";
         if (!s->action[0] && state == AGENT_WAITING) action = "请回到终端";
         agent_ui_fit_text(compact, sizeof(compact), action, ACTION_WIDTH, &agent_font_16);
@@ -594,7 +659,7 @@ void agent_ui_update(agent_ui_t *ui, uint64_t now, bool playing)
     }
     if (agent_ui_details_visible(ui)) {
         char text[AGENT_DETAIL_CAPACITY];
-        set_session_context(ui->modal_context, s, DIALOG_CONTEXT_WIDTH);
+        set_project_name(ui->modal_context, s, DIALOG_CONTEXT_WIDTH);
         agent_ui_display_text(text, sizeof(text), s->detail[0] ? s->detail : "暂无详情", &agent_font_16);
         set_text(ui->modal_detail, text);
     }
@@ -629,7 +694,7 @@ const agent_session_t *agent_ui_session_on_page(const agent_ui_t *ui, size_t slo
 
 bool agent_ui_hides_offline(const agent_ui_t *ui)
 {
-    return ui->hide_offline;
+    return lv_obj_has_state(ui->offline_filter, LV_STATE_CHECKED);
 }
 
 void agent_ui_destroy(agent_ui_t *ui)

@@ -6,6 +6,17 @@ from desk_hook import sanitize_event
 
 
 class ClaudeDetailTests(unittest.TestCase):
+    def test_approval_batch_exposes_only_matching_ids(self):
+        call = {"tool_name": "Bash", "tool_input": {"command": "git status", "description": "PRIVATE_DESCRIPTION"}}
+        common = {"session_id": "private-session", "prompt_id": "private-prompt"}
+        request = sanitize_event({**common, **call, "hook_event_name": "PermissionRequest"})
+        batch = sanitize_event({**common, "hook_event_name": "PostToolBatch",
+                                "tool_calls": [{**call, "tool_response": "PRIVATE_TOOL_OUTPUT"}]})
+        self.assertEqual(batch["completed_tool_inputs"], [request["tool_input_id"]])
+        self.assertEqual(batch["turn_id"], request["turn_id"])
+        self.assertNotIn("private", json.dumps(batch).lower())
+        self.assertNotIn("git status", json.dumps(batch))
+
     def test_supported_hook_events_add_a_command_preview(self):
         for name in ("PreToolUse", "PermissionRequest"):
             with self.subTest(name=name):

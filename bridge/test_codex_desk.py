@@ -10,6 +10,7 @@ from unittest.mock import patch
 from codex_desk import (ACTIVE_STALE_AFTER, CodexFollower, CodexStatus, DISCOVERY_MAX_AGE, PUBLISH_INTERVAL,
                         RolloutTail, discover_rollouts, follow)
 from desk_bridge import DeskStore
+from desk_hook import sanitize_event
 
 
 CHAT = "11111111-2222-4333-8444-555555555555"
@@ -32,6 +33,47 @@ def write_records(path, records, mode="w"):
 
 
 class CodexDeskTests(unittest.TestCase):
+    def test_native_approval_survives_rollout_refresh_and_other_tool_results(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "rollout.jsonl"
+            write_records(path, [META, record("event_msg", "task_started", turn_id="turn-a"),
+                                 record("response_item", "function_call", name="exec_command",
+                                        call_id="command", arguments='{"cmd":"Get-Location"}')])
+            tick = 100.0
+            store = DeskStore(clock=lambda: tick)
+            follower = CodexFollower(path, CHAT)
+
+            def publish(event):
+                store.handle(event)
+                return True
+
+            def notice(name, command):
+                return sanitize_event({"hook_event_name": name, "session_id": CHAT, "turn_id": "turn-a",
+                                       "cwd": META["payload"]["cwd"], "tool_name": "Bash",
+                                       "tool_input": {"command": command}}, "codex", native_codex=True)
+
+            def active_card():
+                return store.snapshot()["sessions"][0]
+
+            publish(notice("PermissionRequest", "Get-Location"))
+            with (patch("codex_desk.time.monotonic", side_effect=lambda: tick),
+                  patch("sys.stdout", new=StringIO())):
+                follower.poll(publish)
+                tick += PUBLISH_INTERVAL + 1
+                follower.poll(publish)
+            self.assertEqual((active_card()["state"], active_card()["detail"], active_card()["elapsed_seconds"]),
+                             ("waiting", "Get-Location", PUBLISH_INTERVAL + 1))
+
+            publish(notice("PermissionRequest", "Get-Date"))
+            publish(notice("PostToolUse", "Get-ChildItem"))
+            self.assertEqual((active_card()["state"], active_card()["detail"]), ("waiting", "Get-Date"))
+            publish(notice("PostToolUse", "Get-Date"))
+            self.assertEqual((active_card()["state"], active_card()["detail"]), ("waiting", "Get-Location"))
+            write_records(path, [record("response_item", "function_call_output", call_id="command")], "a")
+            with patch("sys.stdout", new=StringIO()):
+                follower.poll(publish)
+            self.assertEqual((active_card()["state"], active_card()["detail"]), ("thinking", "Get-Location"))
+
     def test_discovery_selects_recent_interactive_rollouts_and_sees_new_sessions(self):
         with TemporaryDirectory() as temp:
             sessions = Path(temp) / "sessions"
