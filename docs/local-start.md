@@ -27,6 +27,7 @@ LVGL 9.2.2 和 cJSON 1.7.19，并验证归档 SHA256。
 实时桌面预览使用 `start-agent-desk-live.cmd`。已经刷入 Agent Desk 固件的
 JC4827W543C 可用 `start-agent-desk-usb.cmd` 接收同样的会话状态。
 首次安装钩子、启动桥接和固件构建见 [Agent Desk 实时接入](claude-code-live.md)。
+查看卡片、过滤离线会话和排查状态更新见[使用手册](使用手册.md)。
 
 如本机暂时没有 SDL2 开发文件，可先验证无窗口模式：
 

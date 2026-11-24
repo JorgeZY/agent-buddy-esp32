@@ -1,9 +1,5 @@
-# 官方 logo 覆盖
+# 图标覆盖文件
 
-magpie 的图标来自 lobehub/lobe-icons，个别与官方 logo 不一致，这里放官网原版，`tools/gen_icons.py` 优先使用：
+[图标生成脚本](../gen_icons.py)为旧版固件生成 `agent_buddy/brand_icons.h`。脚本先查找 SVG，再查找 PNG。对同名同扩展名的图标，本目录优先于 magpie 素材目录。
 
-| 文件 | 来源 |
-|---|---|
-| `pi.svg` | https://pi.dev/logo.svg（Pi 官方，三色像素块） |
-
-ZCode 保持 magpie 原有的大写字母 Z 图标（用户指定）。
+当前覆盖为 [pi.svg](pi.svg)，素材来自 [Pi 官方图标](https://pi.dev/logo.svg)。

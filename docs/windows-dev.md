@@ -64,7 +64,7 @@ python simulator/scripts/render_states.py --binary simulator/build/agent-buddy-s
 此环境准备过程不执行根目录的 `setup.ps1`；它会进一步注册工具 hooks、
 配置开机启动并尝试连接/烧录硬件。模拟器的运行不依赖这些步骤。
 
-模拟器默认使用演示数据。Agent Desk 真机固件的构建工具见 [真机说明](claude-code-live.md#构建设备固件)，原版 Agent Buddy 固件的构建见 [使用手册](使用手册.md)。
+模拟器默认使用演示数据。Agent Desk 真机的构建工具见[设备固件](claude-code-live.md#构建设备固件)。原版 Agent Buddy 可参考[原版固件构建](使用手册.md#固件)。
 
 ## 重建开发环境
 
@@ -76,6 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup-dev.ps1
 
 脚本复用已经安装的工具和下载缓存，不需要管理员权限。实际检查结果见
 [本机验证记录](../simulator/docs/windows-validation.md)。
+
 ## Agent Desk 实时状态
 
 运行 `start-simulator.cmd` 查看 Codex 和 Claude Code 的七状态像素动画。安装用户钩子后，运行 `start-agent-desk-live.cmd` 打开实时预览，或运行 `start-agent-desk-usb.cmd` 将状态发往 JC4827W543C。每页显示三张卡，最多保留 30 条会话。安装和连接步骤见 [实时接入说明](claude-code-live.md)。
