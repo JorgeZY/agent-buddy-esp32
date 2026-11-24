@@ -13,7 +13,7 @@ import urllib.request
 
 from desk_bridge import (CARD_COUNT, MAX_SESSIONS, USB_CHUNK_BYTES, USB_LINE_BYTES,
                          DeskDevice, DeskServer, DeskStore, codex_approval_settings,
-                         install_user_hooks, settings, write_atomic, write_codex_hooks)
+                         install_user_hooks, settings, user_hooks_configured, write_atomic, write_codex_hooks)
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
 from desk_hook import sanitize_event
 
@@ -246,7 +246,11 @@ class DeskStateTests(unittest.TestCase):
             write_atomic(claude, original)
             original_bytes = claude.read_bytes()
             with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
+                self.assertFalse(user_hooks_configured(47824))
+                self.assertFalse(codex.exists())
                 self.assertEqual(set(install_user_hooks(47824)), {claude, codex})
+                self.assertTrue(user_hooks_configured(47824))
+                self.assertFalse(user_hooks_configured(47825))
                 first = claude.read_bytes()
                 install_user_hooks(47824)
                 self.assertEqual(claude.read_bytes(), first)
@@ -258,6 +262,30 @@ class DeskStateTests(unittest.TestCase):
             self.assertEqual(json.loads(codex.read_bytes()), codex_approval_settings(47825))
             self.assertEqual(claude.with_name("settings.json.agent-desk.bak").read_bytes(), original_bytes)
 
+    def test_packaged_hook_install_replaces_source_and_relocated_package(self):
+        unrelated = {"matcher": "Read", "hooks": [{"type": "command", "command": "another-hook"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            claude, codex = home / "claude/settings.json", home / "codex/hooks.json"
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
+                install_user_hooks(47824)
+                source_settings = json.loads(claude.read_bytes())
+                source_group = source_settings["hooks"]["PreToolUse"][0]
+                source_settings["hooks"]["PreToolUse"] += [unrelated, source_group]
+                write_atomic(claude, source_settings)
+                for directory in ("Portable's first folder", "移动后的 ‘文件夹’"):
+                    executable = home / directory / "AgentDeskBridge.exe"
+                    with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(executable)):
+                        self.assertFalse(user_hooks_configured(47824))
+                        install_user_hooks(47824)
+                        self.assertTrue(user_hooks_configured(47824))
+                        loaded = json.loads(claude.read_bytes())
+                        group = loaded["hooks"]["PreToolUse"][0]
+                        self.assertEqual(group["hooks"][0]["command"], str(executable))
+                        self.assertEqual(group["hooks"][0]["args"], ["hook", "--agent", "claude", "--port", "47824"])
+                        self.assertEqual(loaded["hooks"]["PreToolUse"], [group, unrelated])
+                        self.assertEqual(json.loads(codex.read_bytes()), codex_approval_settings())
+
     def test_user_hook_install_validates_both_files_before_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -266,6 +294,8 @@ class DeskStateTests(unittest.TestCase):
             write_atomic(codex, {"hooks": {"PermissionRequest": False}})
             original = claude.read_bytes()
             with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
+                with self.assertRaises(ValueError):
+                    user_hooks_configured(47824)
                 with self.assertRaises(ValueError):
                     install_user_hooks(47824)
             self.assertEqual(claude.read_bytes(), original)

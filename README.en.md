@@ -27,6 +27,12 @@ Build requirements, keyboard shortcuts, and headless rendering are covered in th
 
 ## Connect live sessions
 
+### Portable Windows bridge
+
+For a device running Agent Desk firmware, download and fully extract `agent-desk-bridge-windows-x64.zip`, then double-click `AgentDeskBridge.exe`. The bridge detects serial ports and prompts for port selection and hook setup when needed. The package includes its runtime. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases) · [User guide](docs/bridge-windows.md)
+
+### Run from source
+
 Follow the [live setup guide](docs/claude-code-live.md) to install the user hooks. Both launchers discover active local Codex sessions, and approved Codex hooks enable permission prompts on the display. Claude Code reports events through its user hooks.
 
 | Where to display sessions | Windows command |
@@ -45,7 +51,7 @@ The local bridge records session metadata and sends filtered tool-call previews 
 | `simulator/` | Shared LVGL interface, desktop runner, fonts, and tests |
 | `agent_desk_device/` | Display, touch, and USB serial input for the JC4827W543C |
 | `bridge/` | Local hooks, the Codex session adapter, and the state bridge |
-| `tools/` | Windows development setup, firmware build, and touch test |
+| `tools/` | Windows development setup, bridge packaging, firmware build, and touch test |
 | `case/` | Printable enclosure models and assembly notes |
 | `agent_buddy/`, `firmware/` | Reference firmware source and binaries |
 

@@ -87,12 +87,12 @@ def sanitize_event(event, agent="claude", *, native_codex=False):
     return payload
 
 
-def main():
+def main(argv=None):
     try:
         parser = argparse.ArgumentParser()
         parser.add_argument("--agent", choices=("claude", "codex"), default="claude")
         parser.add_argument("--port", type=int, default=47824)
-        args = parser.parse_args()
+        args = parser.parse_args(argv)
         if not 1 <= args.port <= 65535:
             return 0
         raw = sys.stdin.buffer.read(MAX_INPUT + 1)

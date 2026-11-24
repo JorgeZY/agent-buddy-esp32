@@ -27,6 +27,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup-dev.ps1
 
 ## 接入本机的真实会话
 
+### Windows 便携桥接包
+
+已刷入 Agent Desk 固件的设备可以搭配 Windows x64 桥接包使用。从发布页下载并完整解压 `agent-desk-bridge-windows-x64.zip`，双击 `AgentDeskBridge.exe`。程序会识别串口，在需要时提示选择端口和安装用户钩子。包内自带运行环境。[下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases) · [使用说明](docs/bridge-windows.md)
+
+### 从源码运行
+
 先按[实时接入说明](docs/claude-code-live.md)注册用户钩子。两个实时启动器都会自动发现本机活动中的 Codex 会话，审批提示依赖已受信任的 Codex 钩子。Claude Code 通过用户钩子上报事件。
 
 | 显示位置 | Windows 启动命令 |
@@ -45,7 +51,7 @@ USB 模式下，用 Windows 设备管理器显示的实际串口替换 `COM3`。
 | `simulator/` | 共享的 LVGL 界面、桌面模拟器、字体和测试 |
 | `agent_desk_device/` | JC4827W543C 的显示、触摸和 USB 串口接收 |
 | `bridge/` | 本机事件钩子、Codex 会话适配和状态桥接 |
-| `tools/` | Windows 开发环境、固件构建和触摸测试 |
+| `tools/` | Windows 开发环境、桥接包和固件构建、触摸测试 |
 | `case/` | JC4827W543C 外壳模型及打印资料 |
 | `agent_buddy/`、`firmware/` | 参考固件的源码与预编译文件 |
 

@@ -326,20 +326,30 @@ class DeskHandler(BaseHTTPRequestHandler):
         pass
 
 
+def hook_arguments(agent, port):
+    entry = "hook" if getattr(sys, "frozen", False) else str(HERE / "desk_hook.py")
+    return [str(Path(sys.executable).resolve()), entry, "--agent", agent, "--port", str(port)]
+
+
+POWERSHELL_APOSTROPHE = r"['\u2018\u2019\u201a\u201b]"
+POWERSHELL_ARGUMENT = re.compile(r"'((?:[^']|'')*)'")
+
+
+def powershell_command(args):
+    quoted = ["'" + re.sub(POWERSHELL_APOSTROPHE, r"\g<0>\g<0>", arg) + "'" for arg in args]
+    return "& " + " ".join(quoted)
+
+
 def settings(port=47824):
-    # Official exec-form hook arguments avoid shell quoting and injection.
-    handler = {"type": "command", "command": str(Path(sys.executable).resolve()),
-               "args": [str(HERE / "desk_hook.py"), "--agent", "claude", "--port", str(port)],
-               "timeout": 2}
+    # Claude runs the executable with a separate argument list.
+    executable, *args = hook_arguments("claude", port)
+    handler = {"type": "command", "command": executable, "args": args, "timeout": 2}
     return {"hooks": {event: [{"hooks": [handler.copy()]}] for event in CLAUDE_EVENTS}}
 
 
 def codex_approval_settings(port=47824):
-    args = [str(Path(sys.executable).resolve()), str(HERE / "desk_hook.py"),
-            "--agent", "codex", "--port", str(port)]
-    command = shlex.join(args)
-    if os.name == "nt":
-        command = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    args = hook_arguments("codex", port)
+    command = powershell_command(args) if os.name == "nt" else shlex.join(args)
     handler = {"type": "command", "command": command, "timeout": 1}
     return {"hooks": {event: [{"hooks": [handler.copy()]}] for event in CODEX_APPROVAL_HOOKS}}
 
@@ -351,6 +361,24 @@ def read_optional(path):
         return None
 
 
+def registration_arguments(handler):
+    command = handler.get("command")
+    if not isinstance(command, str):
+        return []
+    if "args" in handler:
+        args = handler["args"]
+        return [command, *args] if isinstance(args, list) else []
+    if os.name == "nt":
+        tokens = list(POWERSHELL_ARGUMENT.finditer(command))
+        if command != "& " + " ".join(token[0] for token in tokens):
+            return []
+        return [re.sub(f"({POWERSHELL_APOSTROPHE})\\1", r"\1", token[1]) for token in tokens]
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return []
+
+
 def matches_registration(candidate, generated):
     if not isinstance(candidate, dict) or candidate.keys() != generated.keys():
         return False
@@ -358,17 +386,20 @@ def matches_registration(candidate, generated):
     if not isinstance(handlers, list) or len(handlers) != 1 or not isinstance(handlers[0], dict):
         return False
     previous, current = handlers[0], generated["hooks"][0]
-    if "args" in current:
-        args = previous.get("args")
-        if not isinstance(args, list) or not args or not str(args[-1]).isdecimal():
-            return False
-        return {**previous, "args": [*args[:-1], current["args"][-1]]} == current
-    command = previous.get("command")
-    if not isinstance(command, str):
+    if (previous.keys() != current.keys() or previous["type"] != current["type"]
+            or previous["timeout"] != current["timeout"]):
         return False
-    prefix, _, port = command.rpartition(" ")
-    return (port.strip("'").isdecimal()
-            and {**previous, "command": prefix + " " + current["command"].rsplit(" ", 1)[1]} == current)
+    args = registration_arguments(previous)
+    agent = "claude" if "args" in current else "codex"
+    if (len(args) != 6 or not all(isinstance(arg, str) for arg in args)
+            or args[2:5] != ["--agent", agent, "--port"] or not args[5].isdecimal()):
+        return False
+    executable, entry = Path(args[0]), Path(args[1])
+    if not executable.is_absolute():
+        return False
+    if args[1] == "hook":
+        return executable.name.casefold() == "agentdeskbridge.exe"
+    return entry.is_absolute() and entry.parent.name == "bridge" and entry.name == "desk_hook.py"
 
 
 def merge_hook_groups(current, registration, source):
@@ -381,15 +412,18 @@ def merge_hook_groups(current, registration, source):
         if not isinstance(existing, list):
             raise ValueError(f"Invalid {event} hooks in {source}")
         for group in groups:
-            if group in existing:
-                continue
-            for i, candidate in enumerate(existing):
-                if matches_registration(candidate, group):
-                    existing[i] = group
-                    break
-            else:
+            matches = [i for i, candidate in enumerate(existing)
+                       if candidate == group or matches_registration(candidate, group)]
+            if not matches:
                 existing.append(group)
-            changed = True
+                changed = True
+                continue
+            first, *duplicates = matches
+            if existing[first] != group or duplicates:
+                existing[first] = group
+                for index in reversed(duplicates):
+                    del existing[index]
+                changed = True
     return changed
 
 
@@ -400,7 +434,7 @@ def write_codex_hooks(path, port):
         write_atomic(path, current)
 
 
-def install_user_hooks(port):
+def plan_user_hooks(port):
     claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
     registrations = {claude_home.resolve() / "settings.json": settings(port),
                      codex_sessions_dir().parent.resolve() / "hooks.json": codex_approval_settings(port)}
@@ -410,6 +444,16 @@ def install_user_hooks(port):
         current = json.loads(original) if original is not None else {}
         if merge_hook_groups(current, registration, path):
             plans.append((path, original, current))
+    return tuple(registrations), plans
+
+
+def user_hooks_configured(port):
+    _, plans = plan_user_hooks(port)
+    return not plans
+
+
+def install_user_hooks(port):
+    paths, plans = plan_user_hooks(port)
     for path, original, current in plans:
         if read_optional(path) != original:
             raise ValueError(f"Settings changed during setup: {path}. Run setup again.")
@@ -423,7 +467,7 @@ def install_user_hooks(port):
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(original)
         write_atomic(path, current)
-    return tuple(registrations)
+    return paths
 
 
 class DeskDevice:
