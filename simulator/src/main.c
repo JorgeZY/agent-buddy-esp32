@@ -48,22 +48,47 @@ static void poll_live(application_t *app, uint64_t now)
 static void keyboard(int key, void *context)
 {
     application_t *app = context;
+    if (agent_ui_clock_visible(app->ui)) return;
     uint64_t now = agent_platform_now_ms();
     if (!app->live_path && key >= '1' && key <= '7')
         demo_source_set_state(&app->source, &app->model, (agent_state_t)(key - '1'), now);
     else if (!app->live_path && key == ' ') demo_source_play(&app->source, !app->source.playing, now);
-    else if (key == 27) agent_ui_details(app->ui, false);
-    else if (key == 'd') agent_ui_details(app->ui, !agent_ui_details_visible(app->ui));
+    else if (key == 'c') agent_ui_enter_clock(app->ui);
+    else if (key == 27) {
+        if (agent_ui_settings_visible(app->ui)) agent_ui_settings(app->ui, false);
+        else agent_ui_details(app->ui, false);
+    } else if (key == 'd' && !agent_ui_settings_visible(app->ui)) {
+        agent_ui_details(app->ui, !agent_ui_details_visible(app->ui));
+    }
 }
 
 static void usage(const char *name)
 {
     printf("Usage: %s [--scale 1|2] [--auto] [--state STATE] [--session N]\n"
-           "       [--headless] [--snapshot FILE.ppm] [--details] [--duration SECONDS]\n"
+           "       [--headless] [--snapshot FILE.ppm] [--details | --settings] [--duration SECONDS]\n"
            "       [--fixture FILE.json | --live-file SNAPSHOT.json]\n"
+           "       [--theme default|orange|tabby|panda]\n"
            "       [--animation-frame N] (headless demo snapshot only)\n"
            "States (keys 1-7): thinking working waiting done error idle offline\n"
-           "Space: play/pause demo; D: details; Esc: close details.\n", name);
+           "Space plays or pauses the demo. D toggles details. C opens the clock.\n"
+           "Esc closes settings or details.\n", name);
+}
+
+static bool parse_theme(const char *text, agent_theme_id_t *theme)
+{
+    static const char *const names[AGENT_THEME_COUNT] = {
+        [AGENT_THEME_DEFAULT] = "default",
+        [AGENT_THEME_ORANGE] = "orange",
+        [AGENT_THEME_TABBY] = "tabby",
+        [AGENT_THEME_PANDA] = "panda"
+    };
+    for (int id = 0; id < AGENT_THEME_COUNT; ++id) {
+        if (!strcmp(text, names[id])) {
+            *theme = (agent_theme_id_t)id;
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool number(const char *text, unsigned long minimum, unsigned long maximum, unsigned long *out)
@@ -78,18 +103,24 @@ static bool number(const char *text, unsigned long minimum, unsigned long maximu
 
 int main(int argc, char **argv)
 {
-    bool headless = false, autoplay = false, details = false, override_state = false;
+    bool headless = false, autoplay = false, details = false, settings = false;
+    bool override_state = false, override_theme = false;
     unsigned long scale = 2, duration = 0, session = 1, animation_frame = 0;
     bool fixed_animation = false;
     const char *snapshot = NULL, *fixture = AGENT_DEFAULT_FIXTURE, *live_path = NULL;
     bool custom_fixture = false;
     agent_state_t state = AGENT_WORKING;
+    agent_theme_id_t theme = AGENT_THEME_DEFAULT;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) { usage(argv[0]); return 0; }
         if (!strcmp(arg, "--headless")) headless = true;
         else if (!strcmp(arg, "--auto")) autoplay = true;
         else if (!strcmp(arg, "--details")) details = true;
+        else if (!strcmp(arg, "--settings")) settings = true;
+        else if (i + 1 < argc && !strcmp(arg, "--theme") && parse_theme(argv[i+1], &theme)) {
+            override_theme = true; ++i;
+        }
         else if (i + 1 < argc && !strcmp(arg, "--snapshot")) snapshot = argv[++i];
         else if (i + 1 < argc && !strcmp(arg, "--fixture")) { fixture = argv[++i]; custom_fixture = true; }
         else if (i + 1 < argc && !strcmp(arg, "--live-file")) live_path = argv[++i];
@@ -105,6 +136,9 @@ int main(int argc, char **argv)
     }
     if (headless && !snapshot && !duration) {
         fprintf(stderr, "--headless needs --snapshot FILE.ppm or --duration SECONDS\n"); return 2;
+    }
+    if (details && settings) {
+        fprintf(stderr, "--details and --settings cannot be combined\n"); return 2;
     }
     if (live_path && (custom_fixture || autoplay || override_state)) {
         fprintf(stderr, "--live-file cannot be combined with demo fixture/state/auto options\n"); return 2;
@@ -137,19 +171,34 @@ int main(int argc, char **argv)
     if (!platform) { lv_deinit(); return 1; }
     app.ui = agent_ui_create(lv_screen_active(), &app.model);
     if (!app.ui) { agent_platform_destroy(platform); lv_deinit(); return 1; }
+    if (!override_theme) theme = agent_platform_load_theme(platform);
+    agent_ui_set_theme(app.ui, theme);
     agent_ui_details(app.ui, details);
+    agent_ui_settings(app.ui, settings);
     printf("LVGL %d.%d.%d | %dx%d | %s | Codex + Claude | JC4827W543C target\n", LVGL_VERSION_MAJOR,
         LVGL_VERSION_MINOR, LVGL_VERSION_PATCH, AGENT_WIDTH, AGENT_HEIGHT,
         live_path ? "live CLI events" : "demo");
     fflush(stdout);
     uint64_t started = agent_platform_now_ms(), next_ui = 0, next_metrics = started + 30000;
+    time_t clock_second = (time_t)-1;
     do {
-        if (!agent_platform_poll(platform, keyboard, &app)) break;
+        bool running = agent_platform_poll(platform, keyboard, &app);
+        if (!headless && agent_ui_get_theme(app.ui) != theme) {
+            theme = agent_ui_get_theme(app.ui);
+            if (!agent_platform_save_theme(platform, theme))
+                fputs("Unable to save the theme preference.\n", stderr);
+        }
+        if (!running) break;
         uint64_t now = agent_platform_now_ms();
         if (live_path)
             poll_live(&app, now);
         else demo_source_tick(&app.source, &app.model, now);
         if (now >= next_ui) {
+            time_t local_second = time(NULL);
+            if (local_second != clock_second) {
+                clock_second = local_second;
+                agent_ui_set_clock_time(app.ui, local_second == (time_t)-1 ? NULL : localtime(&local_second));
+            }
             agent_ui_update(app.ui, fixed_animation ? animation_frame * 180ULL : now, app.source.playing);
             next_ui = now + 32;
         }

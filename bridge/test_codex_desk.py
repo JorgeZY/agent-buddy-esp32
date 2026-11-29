@@ -7,10 +7,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from codex_desk import (ACTIVE_STALE_AFTER, CodexFollower, CodexStatus, DISCOVERY_MAX_AGE, PUBLISH_INTERVAL,
-                        RolloutTail, discover_rollouts, follow)
+from codex_desk import (ACTIVE_STALE_AFTER, CodexFollower, CodexSessionNames, CodexStatus, DISCOVERY_MAX_AGE,
+                        PUBLISH_INTERVAL, RolloutTail, discover_rollouts, follow)
 from desk_bridge import DeskStore
-from desk_hook import sanitize_event
+from desk_hook import opaque_id, sanitize_event
 
 
 CHAT = "11111111-2222-4333-8444-555555555555"
@@ -33,6 +33,37 @@ def write_records(path, records, mode="w"):
 
 
 class CodexDeskTests(unittest.TestCase):
+    def test_session_names_follow_latest_complete_index_record(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            names = CodexSessionNames(root / "sessions")
+            index = root / "session_index.jsonl"
+            key = "codex-" + opaque_id(CHAT)
+            self.assertEqual(names.poll(), {})
+
+            write_records(index, [{"id": CHAT, "thread_name": "  优化 A/B  "},
+                                  {"id": CHAT, "thread_name": " \t "},
+                                  {"id": CHAT, "thread_name": "\ud800"},
+                                  {"id": SECOND_CHAT, "thread_name": False, "prompt": "private"}])
+            with index.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"id": CHAT, "thread_name": "Renamed"}))
+            snapshot = names.poll()
+            self.assertEqual(snapshot, {key: "优化 A/B"})
+            self.assertIs(names.poll(), snapshot)
+
+            with index.open("a", encoding="utf-8") as stream:
+                stream.write("\n")
+            with patch.object(Path, "open", side_effect=PermissionError):
+                self.assertEqual(names.poll(), snapshot)
+            self.assertEqual(names.poll(), {key: "Renamed"})
+
+            replacement = root / "replacement.jsonl"
+            write_records(replacement, [{"id": SECOND_CHAT.upper(), "thread_name": "字" * 100}])
+            replacement.replace(index)
+            self.assertEqual(names.poll(), {"codex-" + opaque_id(SECOND_CHAT): "字" * 42})
+            index.unlink()
+            self.assertEqual(names.poll(), {})
+
     def test_native_approval_survives_rollout_refresh_and_other_tool_results(self):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "rollout.jsonl"

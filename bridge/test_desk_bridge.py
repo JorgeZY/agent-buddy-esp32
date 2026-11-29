@@ -1,11 +1,14 @@
 """Offline hook-to-snapshot tests. No Claude account or CLI is invoked."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 import urllib.error
@@ -14,8 +17,10 @@ import urllib.request
 from desk_bridge import (CARD_COUNT, MAX_SESSIONS, USB_CHUNK_BYTES, USB_LINE_BYTES,
                          DeskDevice, DeskServer, DeskStore, codex_approval_settings,
                          install_user_hooks, settings, user_hooks_configured, write_atomic, write_codex_hooks)
+from desk_daily import MAX_TOKEN_COUNT
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
 from desk_hook import sanitize_event
+from desk_interaction import interaction_mac
 
 
 class FakeClock:
@@ -90,6 +95,23 @@ class DeskStateTests(unittest.TestCase):
                          ("working", 4, "rg --files"))
         self.event("SessionEnd", "fourth", "claude")
         self.assertEqual(self.store.snapshot()["overflow_sessions"][0]["state"], "offline")
+
+    def test_session_name_updates_preserve_provider_project_and_identity(self):
+        self.event("SessionStart", "same", "claude")
+        self.event("SessionStart", "same", "codex")
+        codex, claude, _ = self.store.snapshot()["sessions"]
+        self.assertNotIn("session_name", codex)
+        self.assertEqual(self.store.session_ids("claude"), {claude["session_id"]})
+
+        self.store.update_session_names({codex["session_id"]: "整理构建设置", claude["session_id"]: "Release checklist"})
+        named = self.store.snapshot()["sessions"]
+        self.assertEqual(named[0], {**codex, "session_name": "整理构建设置"})
+        self.assertEqual(named[1], {**claude, "session_name": "Release checklist"})
+
+        self.store.update_session_names({codex["session_id"]: "更新构建设置"})
+        updated = self.store.snapshot()["sessions"]
+        self.assertEqual(updated[0], {**codex, "session_name": "更新构建设置"})
+        self.assertEqual(updated[1], claude)
 
     def test_retains_sessions_until_capacity_and_evicts_offline_first(self):
         for i in range(MAX_SESSIONS):
@@ -283,8 +305,23 @@ class DeskStateTests(unittest.TestCase):
                         group = loaded["hooks"]["PreToolUse"][0]
                         self.assertEqual(group["hooks"][0]["command"], str(executable))
                         self.assertEqual(group["hooks"][0]["args"], ["hook", "--agent", "claude", "--port", "47824"])
-                        self.assertEqual(loaded["hooks"]["PreToolUse"], [group, unrelated])
+                        interaction = loaded["hooks"]["PreToolUse"][1]
+                        self.assertEqual(interaction["matcher"], "AskUserQuestion")
+                        self.assertEqual(interaction["hooks"][0]["args"],
+                                         ["hook", "--agent", "claude", "--port", "47824", "--interaction"])
+                        self.assertEqual(loaded["hooks"]["PreToolUse"], [group, interaction, unrelated])
                         self.assertEqual(json.loads(codex.read_bytes()), codex_approval_settings())
+
+    def test_claude_only_setup_does_not_touch_codex_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            claude, codex = home / "claude/settings.json", home / "codex/hooks.json"
+            write_atomic(codex, {"hooks": {}})
+            previous = codex.read_bytes()
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
+                self.assertEqual(install_user_hooks(47824, claude_only=True), (claude,))
+                self.assertEqual(json.loads(claude.read_bytes()), settings())
+            self.assertEqual(codex.read_bytes(), previous)
 
     def test_user_hook_install_validates_both_files_before_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -368,6 +405,94 @@ class DeskHTTPTests(unittest.TestCase):
                                 capture_output=True, timeout=5)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
+    def attach_interactive_device(self):
+        device = DeskDevice("mock port")
+        device.link = Mock(is_open=True)
+        device.link.read_all.return_value = b"DESK/1 PSRAM=1 GT911=1 INTERACTION=1\n"
+        device.link.write.side_effect = len
+        device.publish(self.store.snapshot())
+        self.server.device = device
+        self.server.interaction_key = secrets.token_bytes(32)
+        return device
+
+    def interaction_post(self, value, *, authenticate=True):
+        body = json.dumps(value).encode("utf-8")
+        nonce = secrets.token_hex(16)
+        headers = {"Content-Type": "application/json", "X-Agent-Desk-Nonce": nonce}
+        if authenticate:
+            headers["X-Agent-Desk-MAC"] = interaction_mac(self.server.interaction_key, "request", nonce, body)
+        return urllib.request.Request(self.url + "/interaction", data=body, headers=headers), nonce
+
+    def start_interaction(self, value):
+        post, nonce = self.interaction_post(value)
+        result = []
+
+        def wait_for_device():
+            try:
+                with self.opener.open(post, timeout=4) as response:
+                    result.append((response.status, response.headers.get("X-Agent-Desk-MAC"), response.read()))
+            except OSError as error:
+                result.append(error)
+
+        request = threading.Thread(target=wait_for_device, daemon=True)
+        request.start()
+        return request, result, nonce
+
+    def wait_for_interaction(self, device):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            entries = device.interactions.display_entries()
+            if entries:
+                return entries[0]["id"]
+            time.sleep(.01)
+        self.fail("Claude hook did not reach the USB queue")
+
+    def test_only_authenticated_usb_submissions_resolve_pending_questions(self):
+        device = self.attach_interactive_device()
+        sid = "claude-" + "1" * 24
+        payload = {"session_id": sid, "project": "test project", "kind": "question", "questions": [{
+            "text": "Pick one color", "multi_select": False,
+            "options": [{"label": "Blue", "description": ""}, {"label": "Green", "description": ""}]}]}
+        unsigned, _ = self.interaction_post(payload, authenticate=False)
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.opener.open(unsigned, timeout=2)
+        self.assertEqual(failure.exception.code, 403)
+
+        request, result, nonce = self.start_interaction(payload)
+        request_id = self.wait_for_interaction(device)
+        device.link.write.reset_mock()
+        device.link.read_all.return_value = b""
+        device.publish(self.store.snapshot())
+        frame = json.loads(device.link.write.call_args_list[0].args[0])
+        self.assertEqual(frame["interactions"][0]["questions"], payload["questions"])
+        self.assertNotIn("interactions", self.store.snapshot())
+        with self.opener.open(self.url + "/status", timeout=2) as response:
+            self.assertNotIn("Pick one color", response.read().decode())
+
+        device.link.read_all.return_value = f"interaction {request_id} allow\ninteraction {request_id} answer 3\n".encode()
+        device.publish(self.store.snapshot())
+        self.assertTrue(request.is_alive())
+        device.link.read_all.return_value = (f"interaction {request_id} answer 2\n"
+                                             f"interaction {request_id} answer 1\n").encode()
+        device.publish(self.store.snapshot())
+        request.join(2)
+        self.assertFalse(request.is_alive())
+        status, mac, body = result[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"action": "answer", "masks": [2]})
+        self.assertEqual(mac, interaction_mac(self.server.interaction_key, "reply", nonce, body))
+        self.assertFalse(device.interactions.display_entries())
+
+    def test_usb_disconnect_releases_a_waiting_hook(self):
+        device = self.attach_interactive_device()
+        request, result, _ = self.start_interaction({"session_id": "claude-" + "1" * 24, "project": "test project",
+            "kind": "approval", "tool": "Bash", "detail": "CWD /tmp/project\n\necho example"})
+        self.wait_for_interaction(device)
+        device.close()
+        request.join(2)
+        self.assertEqual(result, [(204, None, b"")])
+        self.assertFalse(device.interactions.display_entries())
+
 
 class DeskUSBTests(unittest.TestCase):
     def device(self, status):
@@ -385,7 +510,11 @@ class DeskUSBTests(unittest.TestCase):
                           "hook_event_name": "PermissionRequest", "tool_name": "X" * 120,
                           "project": '"' * 127, "tool_preview": "\\" * PREVIEW_BYTES})
         snapshot = store.snapshot()
-        device = self.device(b"DESK/1 PSRAM=1 CAPACITY=30\n")
+        history = snapshot["token_history"]
+        history["models"] = [f"{i:02}" + "x" * 61 for i in range(32)]
+        for day in history["days"]:
+            day["tokens"] = [MAX_TOKEN_COUNT] * 32
+        device = self.device(b"DESK/1 PSRAM=1 CAPACITY=30 MODEL_TOKEN_HISTORY=1\n")
         with patch("desk_bridge.time.sleep") as sleep:
             device.publish(snapshot)
         chunks = [call.args[0] for call in device.link.write.call_args_list[:-1]]
@@ -401,12 +530,31 @@ class DeskUSBTests(unittest.TestCase):
         for i in range(CARD_COUNT + 1):
             store.handle({"agent": "codex", "session_id": f"codex-{i:024x}", "hook_event_name": "SessionStart"})
         snapshot = store.snapshot()
-        device = self.device(b"DESK/1 PSRAM=1 LIVE=1\n")
+        device = self.device(b"DESK/1 PSRAM=1 LIVE=1 TOKEN_HISTORY=1\n")
         device.publish(snapshot)
         transmitted = json.loads(device.link.write.call_args_list[0].args[0])
         self.assertNotIn("overflow_sessions", transmitted)
+        self.assertNotIn("token_history", transmitted)
+        self.assertEqual(len(snapshot["token_history"]["days"]), 30)
         self.assertEqual(transmitted["sessions"], snapshot["sessions"])
         self.assertEqual(len(snapshot["overflow_sessions"]), 1)
+        self.assertEqual(device.link.write.call_args.args[0], b"ping\n")
+
+    def test_clock_probe_sends_host_time_and_local_offset(self):
+        epoch_ms = 1767213000123
+        snapshot = DeskStore().snapshot(epoch_ms - 1000)
+        for offset_seconds in (20700, -12600):
+            with self.subTest(offset_seconds=offset_seconds):
+                utc = datetime.fromtimestamp(epoch_ms / 1000, timezone.utc)
+                local = utc.astimezone(timezone(timedelta(seconds=offset_seconds)))
+                device = self.device(b"DESK/1 PSRAM=1 CLOCK=1 CLOCK_SYNC=0\n")
+                with patch("desk_bridge.time.time_ns", return_value=epoch_ms * 1000 * 1000), \
+                     patch("desk_bridge.datetime") as bridge_datetime:
+                    bridge_datetime.fromtimestamp.return_value.astimezone.return_value = local
+                    device.publish(snapshot)
+                bridge_datetime.fromtimestamp.assert_called_once_with(epoch_ms / 1000, timezone.utc)
+                self.assertEqual(device.link.write.call_args.args[0],
+                                 f"clock {epoch_ms} {offset_seconds}\nping\n".encode("ascii"))
 
 
 if __name__ == "__main__":

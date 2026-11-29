@@ -1,9 +1,12 @@
 #include <Arduino.h>
 #include <Arduino_GFX_Library.h>
+#include <Preferences.h>
 #include <Wire.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <lvgl.h>
+#include <time.h>
+#include "panel_color.h"
 
 extern "C" {
 #include "src/agent_ui.h"
@@ -20,15 +23,20 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 constexpr int Width = 480, Height = 272;
 constexpr int Backlight = 1, TouchSda = 8, TouchScl = 4, TouchInt = 3, TouchReset = 38;
+constexpr int BootButton = 0;
 constexpr uint8_t PanelRotation = 2;
 constexpr bool PanelInversion = true;
 constexpr uint32_t PanelPowerOnMs = 150;
 constexpr uint8_t TouchAddress = 0x5D;
 constexpr uint16_t TouchProduct = 0x8140, TouchStatus = 0x814E, TouchPoint = 0x814F, TouchResolution = 0x8048;
 constexpr uint32_t TouchPollMs = 8, TouchReleaseMs = 150;
+constexpr uint32_t ButtonDebounceMs = 40;
+constexpr uint32_t ThemeSaveRetryMs = 1000;
 constexpr size_t TouchQueueSize = 16;
 constexpr size_t SerialLineCapacity = 128 * 1024 + 1;
+constexpr int UsbRxCapacity = 32 * 1024;
 constexpr size_t UsbReadBudget = 16 * 1024;
+constexpr int64_t UsbReadBudgetUs = 2000;
 
 struct TouchSample {
   lv_point_t point;
@@ -38,10 +46,17 @@ struct TouchSample {
 Arduino_ESP32QSPI bus(45 /* CS */, 47 /* SCK */, 21 /* D0 */, 48 /* D1 */, 40 /* D2 */, 39 /* D3 */);
 Arduino_NV3041A panel(&bus, GFX_NOT_DEFINED, PanelRotation, false);
 alignas(4) uint16_t pixels[Width * 16];
+agent_panel_color_t panelColor;
+bool panelGammaEnabled = true;
 agent_model_t *model = nullptr, *incoming = nullptr;
 live_source_t live;
 agent_ui_t *ui = nullptr;
+Preferences themePreferences;
+bool themePreferencesReady = false;
+agent_theme_id_t savedTheme = AGENT_THEME_DEFAULT;
+uint64_t nextThemeSaveAttempt = 0;
 bool touchReady = false;
+lv_timer_t *touchReadTimer = nullptr;
 TouchSample sampled = {}, delivered = {};
 TouchSample pendingTouch[TouchQueueSize];
 size_t touchHead = 0, touchQueued = 0;
@@ -54,6 +69,8 @@ uint32_t flushCount = 0;
 char *serialLine = nullptr;
 size_t serialLength = 0;
 bool discardLine = false;
+int64_t clockLocalEpochMs = 0;
+uint64_t clockSyncedAtMs = 0;
 
 uint64_t nowMs() {
   return esp_timer_get_time() / 1000;
@@ -162,25 +179,118 @@ void pollTouch() {
   if (sampled.pressed && now - lastTouch > TouchReleaseMs) enqueueTouch(sampled.point, false);
 }
 
-void readPointer(lv_indev_t *, lv_indev_data_t *data) {
+void readPointer(lv_indev_t *pointer, lv_indev_data_t *data) {
   pollTouch();
   if (touchQueued) {
+    bool wasPressed = delivered.pressed;
     delivered = pendingTouch[touchHead];
     touchHead = (touchHead + 1) % TouchQueueSize;
     --touchQueued;
+    // Show press and release feedback on this frame. Moves use the display's normal refresh cadence.
+    if (wasPressed != delivered.pressed) {
+      lv_timer_ready(lv_display_get_refr_timer(lv_indev_get_display(pointer)));
+    }
   }
   data->point = delivered.point;
   data->state = delivered.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
   data->continue_reading = touchQueued != 0;
 }
 
+void beginPanelRefresh(lv_event_t *event) {
+  bool gammaEnabled = !(ui && agent_ui_get_theme(ui) == AGENT_THEME_DEFAULT &&
+                        agent_ui_dashboard_shows_provider(ui, AGENT_CLAUDE));
+  if (gammaEnabled == panelGammaEnabled) return;
+  panelGammaEnabled = gammaEnabled;
+  // Redraw every tile under the same curve when the visible view changes color correction.
+  auto *display = static_cast<lv_display_t *>(lv_event_get_current_target(event));
+  lv_obj_invalidate(lv_display_get_screen_active(display));
+}
+
 void flushPanel(lv_display_t *display, const lv_area_t *area, uint8_t *buffer) {
-  panel.draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)buffer,
-                           lv_area_get_width(area), lv_area_get_height(area));
+  int32_t width = lv_area_get_width(area), height = lv_area_get_height(area);
+  auto *tile = reinterpret_cast<uint16_t *>(buffer);
+  auto count = static_cast<uint32_t>(width * height);
+  if (panelGammaEnabled) agent_panel_color_prepare_tile(&panelColor, tile, count);
+  else lv_draw_sw_rgb565_swap(tile, count);
+  panel.draw16bitBeRGBBitmap(area->x1, area->y1, tile, width, height);
   ++flushCount;
   // Read between display tiles so a full-screen redraw cannot swallow a short tap.
   pollTouch();
   lv_display_flush_ready(display);
+}
+
+void pollClockButton(uint64_t now) {
+  bool down = digitalRead(BootButton) == LOW;
+  static bool previous = down, pressed = down;
+  static uint64_t changedAt = now;
+  if (down != previous) {
+    previous = down;
+    changedAt = now;
+  }
+  if (down != pressed && now - changedAt >= ButtonDebounceMs) {
+    pressed = down;
+    if (pressed) agent_ui_enter_clock(ui);
+  }
+}
+
+void syncClock(const char *fields, uint64_t now) {
+  constexpr int64_t UnixMsAtYear10000 = 253402300800000LL;
+  char *end;
+  int64_t epochMs = strtoll(fields, &end, 10);
+  if (end == fields || *end != ' ' || epochMs <= 0 || epochMs >= UnixMsAtYear10000) return;
+  const char *offsetText = end + 1;
+  int64_t offset = strtoll(offsetText, &end, 10);
+  if (end == offsetText || *end != '\0' || offset <= -86400 || offset >= 86400) return;
+  int64_t localMs = epochMs + offset * 1000;
+  if (localMs <= 0 || localMs >= UnixMsAtYear10000) return;
+  clockLocalEpochMs = localMs;
+  clockSyncedAtMs = now;
+}
+
+void updateClock(uint64_t now) {
+  if (!clockLocalEpochMs) return;
+  time_t localSecond = (clockLocalEpochMs + static_cast<int64_t>(now - clockSyncedAtMs)) / 1000;
+  static time_t lastSecond = -1;
+  if (localSecond == lastSecond) return;
+  lastSecond = localSecond;
+  // The UTC offset is supplied by the host. Convert the shifted epoch without applying another offset.
+  struct tm localTime;
+  agent_ui_set_clock_time(ui, gmtime_r(&localSecond, &localTime));
+}
+
+bool sendInteraction(void *, const char *id, const char *action, const uint8_t *masks, size_t count) {
+  if (!touchReady || live.stale || nowMs() >= live.expires_ms || !Serial || !id || !action) return false;
+  const agent_interaction_t *request = nullptr;
+  for (size_t i = 0; i < model->interaction_count; ++i) {
+    const agent_interaction_t &candidate = model->interactions[i];
+    if (!strcmp(candidate.id, id)) {
+      request = &candidate;
+      break;
+    }
+  }
+  if (!request) return false;
+
+  char line[64];
+  int length;
+  if (!strcmp(action, "answer")) {
+    if (!request->is_question || !masks || !count || count != request->question_count) return false;
+    char selections[AGENT_INTERACTION_QUESTION_LIMIT + 1];
+    for (size_t i = 0; i < count; ++i) {
+      const agent_interaction_question_t &question = request->questions[i];
+      uint8_t mask = masks[i];
+      if (!mask || mask >= (1u << question.option_count) ||
+          (!question.multi_select && (mask & (mask - 1)))) return false;
+      selections[i] = "0123456789abcdef"[mask];
+    }
+    selections[count] = '\0';
+    length = snprintf(line, sizeof(line), "\ninteraction %s answer %s\n", request->id, selections);
+  } else {
+    if (count || (strcmp(action, "handoff") &&
+                  (request->is_question || (strcmp(action, "allow") && strcmp(action, "deny"))))) return false;
+    length = snprintf(line, sizeof(line), "\ninteraction %s %s\n", request->id, action);
+  }
+  return length > 0 && (size_t)length < sizeof(line) && Serial.availableForWrite() >= length &&
+    Serial.write(reinterpret_cast<const uint8_t *>(line), (size_t)length) == (size_t)length;
 }
 
 void printStatus() {
@@ -199,11 +309,14 @@ void printStatus() {
                 (unsigned)(ui && agent_ui_details_visible(ui)), touchWidth, touchHeight,
                 (unsigned long)touchReports, (unsigned long)touchDowns, (unsigned long)touchUps,
                 (unsigned long)touchErrors, rawTouchX, rawTouchY, (int)sampled.point.x, (int)sampled.point.y);
-  Serial.printf(" CAPACITY=%u SESSIONS=%u PAGE=%u RESET=%d UPTIME=%lu LCDINV=%u LCDROT=%u FILTER=%s\n",
+  Serial.printf(" CAPACITY=%u SESSIONS=%u PAGE=%u RESET=%d UPTIME=%lu LCDINV=%u LCDROT=%u FILTER=%s",
                 AGENT_SESSION_LIMIT, (unsigned)count, (unsigned)page + 1,
                 (int)esp_reset_reason(), (unsigned long)millis(),
                 (unsigned)PanelInversion, (unsigned)PanelRotation,
                 ui && agent_ui_hides_offline(ui) ? "online" : "all");
+  Serial.printf(" CLOCK=1 CLOCK_SYNC=%u CLOCK_VIEW=%u MODEL_TOKEN_HISTORY=1 LCD_GAMMA_X100=%u%s\n",
+                (unsigned)(clockLocalEpochMs != 0), (unsigned)(ui && agent_ui_clock_visible(ui)),
+                panelGammaEnabled ? AGENT_PANEL_GAMMA_X100 : 100U, ui && touchReady ? " INTERACTION=1" : "");
 }
 
 void handleUsbLine(uint64_t now) {
@@ -211,6 +324,8 @@ void handleUsbLine(uint64_t now) {
     serialLine[serialLength] = '\0';
     if (!strcmp(serialLine, "ping")) {
       printStatus();
+    } else if (!strncmp(serialLine, "clock ", sizeof("clock ") - 1)) {
+      syncClock(serialLine + sizeof("clock ") - 1, now);
     } else if (serialLine[0] == '{') {
       char error[160];
       uint64_t generated;
@@ -225,7 +340,11 @@ void handleUsbLine(uint64_t now) {
 
 void pollUsb(uint64_t now) {
   uint8_t chunk[512];
-  for (size_t used = 0; used < UsbReadBudget && Serial.available();) {
+  int64_t deadline = esp_timer_get_time() + UsbReadBudgetUs;
+  for (size_t used = 0; used < UsbReadBudget;) {
+    int available = Serial.available();
+    // HWCDC drops incoming bytes when its queue fills. Drain bursts above half capacity.
+    if (available <= 0 || (available < UsbRxCapacity / 2 && esp_timer_get_time() >= deadline)) break;
     size_t n = Serial.read(chunk, sizeof(chunk));
     if (!n) break;
     used += n;
@@ -239,8 +358,28 @@ void pollUsb(uint64_t now) {
   }
 }
 
+void restoreTheme() {
+  if (!ui) return;
+  themePreferencesReady = themePreferences.begin("agent-desk");
+  if (!themePreferencesReady) return;
+  uint8_t saved = themePreferences.getUChar("theme", AGENT_THEME_DEFAULT);
+  if (saved < AGENT_THEME_COUNT) savedTheme = static_cast<agent_theme_id_t>(saved);
+  agent_ui_set_theme(ui, savedTheme);
+}
+
+void persistTheme(uint64_t now) {
+  if (!themePreferencesReady || now < nextThemeSaveAttempt) return;
+  agent_theme_id_t theme = agent_ui_get_theme(ui);
+  if (theme == savedTheme) return;
+  if (themePreferences.putUChar("theme", static_cast<uint8_t>(theme)) == sizeof(uint8_t)) {
+    savedTheme = theme;
+  } else {
+    nextThemeSaveAttempt = now + ThemeSaveRetryMs;
+  }
+}
+
 void setup() {
-  Serial.setRxBufferSize(32 * 1024);
+  Serial.setRxBufferSize(UsbRxCapacity);
   Serial.setTxTimeoutMs(25);
   Serial.begin(115200);
   pinMode(Backlight, OUTPUT);
@@ -262,36 +401,52 @@ void setup() {
   // Restore the board's display settings after both controllers settle, before drawing.
   panel.setRotation(PanelRotation);
   panel.invertDisplay(PanelInversion);
+  agent_panel_color_init(&panelColor);
+  // BOOT shares GPIO0 with the panel TE output, which the driver leaves disabled.
+  pinMode(BootButton, INPUT_PULLUP);
   live_source_init(&live, model, nowMs());
   lv_init();
   lv_tick_set_cb(lvglTick);
   lv_display_t *display = lv_display_create(Width, Height);
   lv_display_set_buffers(display, pixels, nullptr, sizeof(pixels), LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_add_event_cb(display, beginPanelRefresh, LV_EVENT_REFR_START, nullptr);
   lv_display_set_flush_cb(display, flushPanel);
   if (touchReady) {
     lv_indev_t *pointer = lv_indev_create();
     lv_indev_set_type(pointer, LV_INDEV_TYPE_POINTER);
     lv_indev_set_display(pointer, display);
     lv_indev_set_read_cb(pointer, readPointer);
+    touchReadTimer = lv_indev_get_read_timer(pointer);
   }
   ui = agent_ui_create(lv_screen_active(), model);
+  if (ui && touchReady) agent_ui_set_interaction_callback(ui, sendInteraction, nullptr);
+  restoreTheme();
   lv_refr_now(display);
   digitalWrite(Backlight, HIGH);
   printStatus();
 }
 
 void loop() {
-  if (ui) {
-    pollTouch();
-    uint64_t now = nowMs();
-    pollUsb(now);
-    live_source_expire(&live, model, now);
-    static uint64_t nextUpdate = 0;
-    if (now >= nextUpdate) {
-      agent_ui_update(ui, now, false);
-      nextUpdate = now + 60;
-    }
-    lv_timer_handler();
+  if (!ui) {
+    delay(4);
+    return;
   }
-  delay(4);
+
+  pollTouch();
+  if (touchQueued) lv_timer_ready(touchReadTimer);
+  uint64_t now = nowMs();
+  pollClockButton(now);
+  lv_timer_handler();
+
+  now = nowMs();
+  pollUsb(now);
+  live_source_expire(&live, model, now);
+  static uint64_t nextUpdate = 0;
+  if (now >= nextUpdate) {
+    updateClock(now);
+    agent_ui_update(ui, now, false);
+    nextUpdate = now + (agent_ui_clock_visible(ui) ? 32 : 60);
+  }
+  persistTheme(now);
+  delay(sampled.pressed || touchQueued || Serial.available() > 0 ? 1 : 2);
 }

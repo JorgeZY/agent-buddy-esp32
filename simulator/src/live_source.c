@@ -29,6 +29,7 @@ bool live_source_expire(live_source_t *source, agent_model_t *model, uint64_t no
         if (s->connected)
             agent_session_transition(s, AGENT_OFFLINE, "实时状态未知", s->detail, source->expires_ms);
     }
+    model->interaction_count = 0;
     source->stale = true;
     return true;
 }
@@ -47,6 +48,9 @@ bool live_source_accept(live_source_t *source, agent_model_t *model, agent_model
         if (agent_session_running(s)) s->elapsed_ms += age;
         if (s->agent == selected->agent && !strcmp(s->session_id, selected->session_id)) incoming->selected = i;
     }
+    if (!incoming->daily_completed.date[0]) incoming->daily_completed = model->daily_completed;
+    if (!incoming->daily_tokens.date[0]) incoming->daily_tokens = model->daily_tokens;
+    if (!incoming->token_history.available) incoming->token_history = model->token_history;
     *model = *incoming;
     source->generated_at_ms = generated;
     source->expires_ms = now + AGENT_LIVE_STALE_MS - age;

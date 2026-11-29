@@ -1,5 +1,6 @@
 #ifndef AGENT_PLATFORM_H
 #define AGENT_PLATFORM_H
+#include "agent_theme.h"
 #include "lvgl.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,6 +13,8 @@ uint64_t agent_platform_now_ms(void);
 void agent_platform_delay(unsigned milliseconds);
 agent_platform_t *agent_platform_create(bool headless, unsigned scale);
 bool agent_platform_poll(agent_platform_t *platform, agent_key_handler_t handler, void *context);
+agent_theme_id_t agent_platform_load_theme(const agent_platform_t *platform);
+bool agent_platform_save_theme(const agent_platform_t *platform, agent_theme_id_t theme);
 void agent_platform_present(agent_platform_t *platform);
 bool agent_platform_snapshot(agent_platform_t *platform, const char *path);
 /* Same LVGL pointer path for SDL events and deterministic headless checks. */

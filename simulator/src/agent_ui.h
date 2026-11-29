@@ -1,13 +1,26 @@
 #ifndef AGENT_UI_H
 #define AGENT_UI_H
-#include "agent_model.h"
+#include "agent_theme.h"
 #include "lvgl.h"
+#include <time.h>
 
 typedef struct agent_ui agent_ui_t;
+typedef bool (*agent_interaction_callback_t)(void *context, const char *id, const char *action,
+                                             const uint8_t *masks, size_t count);
 agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model);
 void agent_ui_update(agent_ui_t *ui, uint64_t now_ms, bool playing);
+void agent_ui_set_interaction_callback(agent_ui_t *ui, agent_interaction_callback_t callback, void *context);
+void agent_ui_enter_clock(agent_ui_t *ui);
+bool agent_ui_clock_visible(const agent_ui_t *ui);
+void agent_ui_set_clock_time(agent_ui_t *ui, const struct tm *local_time);
 void agent_ui_details(agent_ui_t *ui, bool visible);
 bool agent_ui_details_visible(const agent_ui_t *ui);
+void agent_ui_settings(agent_ui_t *ui, bool visible);
+bool agent_ui_settings_visible(const agent_ui_t *ui);
+bool agent_ui_token_history_visible(const agent_ui_t *ui);
+bool agent_ui_dashboard_shows_provider(const agent_ui_t *ui, agent_kind_t provider);
+void agent_ui_set_theme(agent_ui_t *ui, agent_theme_id_t theme);
+agent_theme_id_t agent_ui_get_theme(const agent_ui_t *ui);
 size_t agent_ui_session_page(const agent_ui_t *ui);
 const agent_session_t *agent_ui_session_on_page(const agent_ui_t *ui, size_t slot);
 bool agent_ui_hides_offline(const agent_ui_t *ui);

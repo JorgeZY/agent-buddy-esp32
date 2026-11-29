@@ -11,8 +11,9 @@ import time
 import urllib.request
 from uuid import UUID
 
+from desk_daily import timestamp_ms
 from desk_detail import tool_preview
-from desk_hook import CODEX_STALE_EVENT, sanitize_event
+from desk_hook import CODEX_STALE_EVENT, limited, opaque_id, sanitize_event
 
 
 MAX_RECORD = 4 * 1024 * 1024
@@ -132,6 +133,7 @@ class CodexStatus:
         self.thread_id = thread_id
         self.cwd = None
         self.turn_id = None
+        self.completed_at_ms = None
         self.active = False
         self.event = "SessionStart"
         self.tools = {}
@@ -153,6 +155,7 @@ class CodexStatus:
             turn_id = payload.get("turn_id")
             if name in ("task_started", "turn_started") and isinstance(turn_id, str):
                 self.turn_id = turn_id
+                self.completed_at_ms = None
                 self.active = True
                 self.event = "UserPromptSubmit"
                 self.tools.clear()
@@ -160,6 +163,8 @@ class CodexStatus:
             elif self.active and turn_id == self.turn_id:
                 if name in ("task_complete", "turn_completed", "turn_aborted"):
                     self.event = "Stop"
+                    if name != "turn_aborted":
+                        self.completed_at_ms = timestamp_ms(record.get("timestamp"))
                 elif name in ("task_failed", "turn_failed"):
                     self.event = "StopFailure"
                 else:
@@ -196,6 +201,8 @@ class CodexStatus:
         event = {"hook_event_name": name, "session_id": self.thread_id, "cwd": self.cwd,
                  "turn_id": self.turn_id, "tool_name": tool}
         event = sanitize_event(event, agent="codex")
+        if name == "Stop" and self.completed_at_ms is not None:
+            event["completed_at_ms"] = self.completed_at_ms
         _, preview = self.detail(name)
         if preview:
             event["tool_preview"] = preview
@@ -237,6 +244,60 @@ class RolloutTail:
                         self.status.read(record)
                     self.skip = False
         return replaced or self.offset != previous
+
+
+class CodexSessionNames:
+    def __init__(self, sessions):
+        self.path = sessions.parent / "session_index.jsonl"
+        self.fingerprint = None
+        self.names = {}
+
+    def poll(self):
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            self.fingerprint, self.names = None, {}
+            return self.names
+        except OSError:
+            return self.names
+
+        fingerprint = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if fingerprint == self.fingerprint:
+            return self.names
+
+        names = {}
+        oversized = False
+        try:
+            with self.path.open("rb") as stream:
+                while line := stream.readline(MAX_RECORD + 1):
+                    oversized |= len(line) > MAX_RECORD
+                    if not line.endswith(b"\n"):
+                        continue
+                    if not oversized:
+                        self._read_name(line, names)
+                    oversized = False
+        except OSError:
+            return self.names
+
+        self.fingerprint, self.names = fingerprint, names
+        return self.names
+
+    @staticmethod
+    def _read_name(line, names):
+        try:
+            entry = json.loads(line)
+            if not isinstance(entry, dict):
+                return
+            thread_id = entry.get("id")
+            if not isinstance(thread_id, str) or len(thread_id) != 36:
+                return
+            key = "codex-" + opaque_id(str(UUID(thread_id)))
+            name = limited(entry.get("thread_name"), 127).strip()
+        except (ValueError, RecursionError):
+            return
+        # Codex appends rename records. A rewrite removes any deleted titles.
+        if name:
+            names[key] = name
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

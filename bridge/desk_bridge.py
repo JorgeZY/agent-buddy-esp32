@@ -4,21 +4,30 @@
 The optional USB connection uses an explicitly selected serial port.
 """
 import argparse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
 import json
 import os
 from pathlib import Path
 import re
+import secrets
+import select
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 
-from codex_desk import codex_sessions_dir, follow_recent
+from claude_names import ClaudeSessionNames
+from codex_desk import CodexSessionNames, codex_sessions_dir, follow_recent
+from desk_daily import DailyCompletions, follow_completions
 from desk_detail import display_preview
 from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, accepts_event, limited
+from desk_interaction import (APPROVAL_TOOLS, INTERACTION_BODY_BYTES, MAC, REQUEST_ID, DeskInteractions,
+                              clear_interaction_key, interaction_mac, publish_interaction_key)
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_SNAPSHOT = HERE / "state" / "desk-live.json"
@@ -70,11 +79,15 @@ def empty_slot(index):
 
 
 class DeskStore:
-    def __init__(self, event_timeout=120, clock=time.monotonic):
+    def __init__(self, event_timeout=120, clock=time.monotonic, *, daily_path=None, history_ready=True):
         self.clock = clock
         self.event_timeout = event_timeout
         self.lock = threading.RLock()
         self.slots = [None] * CARD_COUNT
+        self.session_names = {}
+        self.daily = DailyCompletions(daily_path)
+        self.history_ready = history_ready
+        self.completion_storage_failed = False
 
     def handle(self, event):
         if not isinstance(event, dict):
@@ -95,6 +108,12 @@ class DeskStore:
         permission_notice = agent == "claude" and notification == "permission_prompt"
         completion_only = name == "PostToolBatch" or (native_codex and name != "PermissionRequest")
         with self.lock:
+            if name == "Stop":
+                epoch = time.time_ns() // 1000000
+                if agent == "claude" and event.get("subagent") is not True:
+                    self.daily.add(agent, sid, event.get("turn_id"), epoch, epoch)
+                elif agent == "codex" and not native_codex:
+                    self.daily.add(agent, sid, event.get("turn_id"), event.get("completed_at_ms"), epoch, logged=True)
             now = self.clock()
             index = next((i for i, s in enumerate(self.slots) if s and s["session_id"] == sid), None)
             if index is None:
@@ -234,8 +253,40 @@ class DeskStore:
             s["approvals"].clear()
             s.update(state="offline", connected=False, action="实时状态未知")
 
+    def observe_completions(self, completions):
+        for agent, sid, turn, completed_ms in completions:
+            with self.lock:
+                self.daily.add(agent, sid, turn, completed_ms, time.time_ns() // 1000000, logged=True)
+
+    def observe_token_usage(self, key, epoch_ms, parts, model):
+        with self.lock:
+            self.daily.add_token_usage(key, epoch_ms, parts, model, time.time_ns() // 1000000)
+
+    def completion_history_ready(self):
+        with self.lock:
+            self.history_ready = True
+
+    def session_ids(self, agent):
+        with self.lock:
+            return {s["session_id"] for s in self.slots if s and s["agent"] == agent}
+
+    def update_session_names(self, names):
+        with self.lock:
+            self.session_names = names.copy()
+
+    def flush_completions(self):
+        with self.lock:
+            try:
+                self.daily.flush(write_atomic, time.time_ns() // 1000000)
+                self.completion_storage_failed = False
+            except OSError:
+                if not self.completion_storage_failed:
+                    print("Could not save Agent Desk daily activity history", file=sys.stderr, flush=True)
+                self.completion_storage_failed = True
+
     def snapshot(self, epoch_ms=None):
         records = []
+        epoch_ms = epoch_ms if epoch_ms is not None else time.time_ns() // 1000000
         with self.lock:
             now = self.clock()
             for i, s in enumerate(self.slots):
@@ -244,6 +295,8 @@ class DeskStore:
                     continue
                 self._refresh(s, now)
                 record = {key: s[key] for key in ("agent", "session_id", "project", "state", "action", "detail", "connected", "demo")}
+                if name := self.session_names.get(s["session_id"]):
+                    record["session_name"] = name
                 if s["approvals"]:
                     (tool, _), preview = next(reversed(s["approvals"].items()))
                     record["detail"] = preview or ("Tool: " + tool if tool != "Tool" else "")
@@ -251,8 +304,16 @@ class DeskStore:
                     record["detail"] = "Tool: " + s["tool_name"]
                 record["elapsed_seconds"] = min(31536000, max(0, int(s["elapsed"]))) if s["elapsed"] is not None else None
                 records.append(record)
-        value = {"generated_at_ms": epoch_ms if epoch_ms is not None else int(time.time() * 1000),
-                 "sessions": records[:CARD_COUNT]}
+            daily = self.daily.snapshot(epoch_ms) if self.history_ready else None
+            tokens = self.daily.token_snapshot(epoch_ms) if self.history_ready else None
+            token_history = self.daily.token_history(epoch_ms) if self.history_ready else None
+        value = {"generated_at_ms": epoch_ms, "sessions": records[:CARD_COUNT]}
+        if daily is not None:
+            value["daily_completed"] = daily
+        if tokens is not None:
+            value["daily_tokens"] = tokens
+        if token_history is not None:
+            value["token_history"] = token_history
         if len(records) > CARD_COUNT:
             value["overflow_sessions"] = records[CARD_COUNT:]
         return value
@@ -274,6 +335,7 @@ class DeskServer(ThreadingHTTPServer):
     def __init__(self, address, store, device=None):
         self.store = store
         self.device = device
+        self.interaction_key = None
         super().__init__(address, DeskHandler)
 
 
@@ -287,29 +349,68 @@ class DeskHandler(BaseHTTPRequestHandler):
                 and self.headers.get("Host", "") in
                 (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"))
 
-    def reply(self, code, body=b"", content_type="text/plain"):
+    def reply(self, code, body=b"", content_type="text/plain", mac=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if mac:
+            self.send_header("X-Agent-Desk-MAC", mac)
         self.end_headers()
         self.wfile.write(body)
 
     def do_POST(self):
         if not self.allowed():
             self.reply(403); return
-        if self.path != "/hook":
+        if self.path not in ("/hook", "/interaction"):
             self.reply(404); return
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            if not 0 < n <= 4096 or self.headers.get("Transfer-Encoding"):
+            maximum = 4096 if self.path == "/hook" else INTERACTION_BODY_BYTES
+            if not 0 < n <= maximum or self.headers.get("Transfer-Encoding"):
                 raise ValueError("size")
             raw = self.rfile.read(n)
             if len(raw) != n:
                 raise ValueError("partial")
-            self.server.store.handle(json.loads(raw))
-            self.reply(204)
-        except (ValueError, TypeError, OSError):
+            device = self.server.device
+            if self.path == "/hook":
+                payload = json.loads(raw)
+                self.server.store.handle(payload)
+                if device:
+                    device.interactions.observe(payload)
+                self.reply(204)
+            else:
+                self.handle_interaction(raw)
+        except (ValueError, TypeError):
             self.reply(400)
+        except OSError:
+            # Claude can terminate its waiting hook when the terminal handles it first.
+            pass
+
+    def handle_interaction(self, raw):
+        key, device = self.server.interaction_key, self.server.device
+        if key is None or not device or not device.interaction_ready():
+            self.reply(204)
+            return
+        nonce = self.headers.get("X-Agent-Desk-Nonce", "")
+        supplied = self.headers.get("X-Agent-Desk-MAC", "")
+        if (not REQUEST_ID.fullmatch(nonce) or not MAC.fullmatch(supplied)
+                or not hmac.compare_digest(supplied, interaction_mac(key, "request", nonce, raw))):
+            self.reply(403)
+            return
+        result = device.interactions.wait(json.loads(raw), device.interaction_ready, self.peer_open)
+        if self.peer_open():
+            if result is None:
+                self.reply(204)
+            else:
+                body = json.dumps(result).encode("ascii")
+                self.reply(200, body, "application/json", interaction_mac(key, "reply", nonce, body))
+
+    def peer_open(self):
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return not readable or bool(self.connection.recv(1, socket.MSG_PEEK))
+        except OSError:
+            return False
 
     def do_GET(self):
         if not self.allowed():
@@ -344,7 +445,11 @@ def settings(port=47824):
     # Claude runs the executable with a separate argument list.
     executable, *args = hook_arguments("claude", port)
     handler = {"type": "command", "command": executable, "args": args, "timeout": 2}
-    return {"hooks": {event: [{"hooks": [handler.copy()]}] for event in CLAUDE_EVENTS}}
+    hooks = {event: [{"hooks": [handler.copy()]}] for event in CLAUDE_EVENTS}
+    interaction = {**handler, "args": [*args, "--interaction"], "timeout": 30}
+    hooks["PermissionRequest"].append({"matcher": "|".join(APPROVAL_TOOLS), "hooks": [interaction.copy()]})
+    hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [interaction.copy()]})
+    return {"hooks": hooks}
 
 
 def codex_approval_settings(port=47824):
@@ -380,7 +485,8 @@ def registration_arguments(handler):
 
 
 def matches_registration(candidate, generated):
-    if not isinstance(candidate, dict) or candidate.keys() != generated.keys():
+    if (not isinstance(candidate, dict) or candidate.keys() != generated.keys()
+            or candidate.get("matcher") != generated.get("matcher")):
         return False
     handlers = candidate.get("hooks")
     if not isinstance(handlers, list) or len(handlers) != 1 or not isinstance(handlers[0], dict):
@@ -390,9 +496,11 @@ def matches_registration(candidate, generated):
             or previous["timeout"] != current["timeout"]):
         return False
     args = registration_arguments(previous)
+    expected = registration_arguments(current)
     agent = "claude" if "args" in current else "codex"
-    if (len(args) != 6 or not all(isinstance(arg, str) for arg in args)
-            or args[2:5] != ["--agent", agent, "--port"] or not args[5].isdecimal()):
+    if (len(args) != len(expected) or len(args) < 6 or not all(isinstance(arg, str) for arg in args)
+            or args[2:5] != ["--agent", agent, "--port"] or not args[5].isdecimal()
+            or args[6:] != expected[6:]):
         return False
     executable, entry = Path(args[0]), Path(args[1])
     if not executable.is_absolute():
@@ -434,10 +542,23 @@ def write_codex_hooks(path, port):
         write_atomic(path, current)
 
 
-def plan_user_hooks(port):
-    claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
-    registrations = {claude_home.resolve() / "settings.json": settings(port),
-                     codex_sessions_dir().parent.resolve() / "hooks.json": codex_approval_settings(port)}
+def claude_config_dir():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+
+
+def follow_session_names(store, codex, claude, stopped):
+    while not stopped.is_set():
+        codex_names = codex.poll() if store.session_ids("codex") else {}
+        claude_names = claude.poll(store.session_ids("claude"))
+        store.update_session_names({**codex_names, **claude_names})
+        stopped.wait(5)
+
+
+def plan_user_hooks(port, *, claude_only=False):
+    claude_home = claude_config_dir()
+    registrations = {claude_home.resolve() / "settings.json": settings(port)}
+    if not claude_only:
+        registrations[codex_sessions_dir().parent.resolve() / "hooks.json"] = codex_approval_settings(port)
     plans = []
     for path, registration in registrations.items():
         original = read_optional(path)
@@ -452,8 +573,8 @@ def user_hooks_configured(port):
     return not plans
 
 
-def install_user_hooks(port):
-    paths, plans = plan_user_hooks(port)
+def install_user_hooks(port, *, claude_only=False):
+    paths, plans = plan_user_hooks(port, claude_only=claude_only)
     for path, original, current in plans:
         if read_optional(path) != original:
             raise ValueError(f"Settings changed during setup: {path}. Run setup again.")
@@ -483,12 +604,18 @@ class DeskDevice:
         self.received = b""
         self.report = None
         self.next_probe = 0
+        self.interactions = DeskInteractions()
 
     def status(self):
         report = self.report
         if report and time.monotonic() - report[0] <= 3:
             return {"status": report[1]}
         return None
+
+    def interaction_ready(self):
+        report = self.status()
+        return (self.ready and self.link.is_open and report is not None
+                and "INTERACTION=1" in report["status"].split())
 
     def publish(self, snapshot):
         try:
@@ -507,6 +634,17 @@ class DeskDevice:
                     return
                 self.ready = True
                 print(f"Agent Desk USB connected on {self.port}", flush=True)
+            supports_interactions = self.interaction_ready()
+            if supports_interactions:
+                for row in complete.splitlines():
+                    if row.startswith(b"interaction "):
+                        self.interactions.resolve_device_line(row)
+            else:
+                self.interactions.disconnect()
+            capabilities = self.report[1].split()
+            if "token_history" in snapshot and "MODEL_TOKEN_HISTORY=1" not in capabilities:
+                snapshot = snapshot.copy()
+                snapshot.pop("token_history")
             overflow = snapshot.get("overflow_sessions")
             if overflow:
                 capability = re.search(r"(?:^|\s)CAPACITY=([0-9]{1,3})(?=\s|$)", self.report[1])
@@ -518,10 +656,25 @@ class DeskDevice:
                         snapshot["overflow_sessions"] = overflow[:available]
                     else:
                         snapshot.pop("overflow_sessions")
-            frame = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+            frame = usb_json(snapshot) + b"\n"
             if len(frame) > USB_LINE_BYTES:
                 print("Agent Desk USB snapshot exceeds the line buffer", file=sys.stderr, flush=True)
                 return
+            if supports_interactions:
+                entries = self.interactions.display_entries()
+                section = b',"interactions":['
+                skipped = []
+                for item in entries:
+                    encoded = usb_json(item)
+                    separator = b"" if section.endswith(b"[") else b","
+                    if len(frame) + len(section) + len(separator) + len(encoded) + 1 > USB_LINE_BYTES:
+                        skipped.append(item["id"])
+                    else:
+                        section += separator + encoded
+                if skipped:
+                    self.interactions.release(skipped)
+                if len(frame) + len(section) + 1 <= USB_LINE_BYTES:
+                    frame = frame[:-2] + section + b"]}\n"
             for offset in range(0, len(frame), USB_CHUNK_BYTES):
                 if offset:
                     time.sleep(USB_CHUNK_PAUSE)
@@ -529,7 +682,14 @@ class DeskDevice:
                 if self.link.write(chunk) != len(chunk):
                     raise OSError("Incomplete Agent Desk USB write")
             if now >= self.next_probe:
-                self.link.write(b"ping\n")
+                probe = b"ping\n"
+                if "CLOCK=1" in capabilities:
+                    epoch_ms = time.time_ns() // 1_000_000
+                    local = datetime.fromtimestamp(epoch_ms / 1000, timezone.utc).astimezone()
+                    offset_seconds = int(local.utcoffset().total_seconds())
+                    probe = f"clock {epoch_ms} {offset_seconds}\n".encode("ascii") + probe
+                if self.link.write(probe) != len(probe):
+                    raise OSError("Incomplete Agent Desk USB probe write")
                 self.next_probe = now + 1
         except OSError:
             if self.ready:
@@ -537,11 +697,16 @@ class DeskDevice:
             self.close()
 
     def close(self):
-        self.link.close()
         self.ready = False
+        self.interactions.disconnect()
+        self.link.close()
         self.received = b""
         self.report = None
         self.next_probe = 0
+
+
+def usb_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def main(argv=None):
@@ -554,6 +719,8 @@ def main(argv=None):
     config.add_argument("--write-codex-hooks", type=Path, help="Merge the Codex approval hooks into the given hooks.json")
     config.add_argument("--install-user-hooks", action="store_true",
                         help="Merge Agent Desk hooks into the current user's Claude Code and Codex settings")
+    config.add_argument("--install-claude-hooks", action="store_true",
+                        help="Merge only the current user's Claude Code hooks, including USB interaction")
     p.add_argument("--simulator", type=Path, help="Run desktop renderer as a managed child")
     p.add_argument("--serial-port", help="Send live status over USB to an Agent Desk device, e.g. COM3")
     p.add_argument("--codex-auto", action="store_true", help="Track recent local interactive Codex sessions")
@@ -572,9 +739,9 @@ def main(argv=None):
             p.error(str(error))
         print(str(args.write_codex_hooks.resolve()))
         return 0
-    if args.install_user_hooks:
+    if args.install_user_hooks or args.install_claude_hooks:
         try:
-            for path in install_user_hooks(args.port):
+            for path in install_user_hooks(args.port, claude_only=args.install_claude_hooks):
                 print(path)
         except (OSError, ValueError) as error:
             p.error(str(error))
@@ -582,30 +749,52 @@ def main(argv=None):
     if args.simulator and not args.simulator.is_file():
         p.error("Simulator executable missing. Run start-simulator.cmd first to build it.")
     device = DeskDevice(args.serial_port) if args.serial_port else None
-    store = DeskStore(args.event_timeout)
+    daily_path = args.snapshot.with_name(args.snapshot.stem + "-completions.json")
+    store = DeskStore(args.event_timeout, daily_path=daily_path, history_ready=False)
     try:
         server = DeskServer(("127.0.0.1", args.port), store, device)
     except OSError:
         print(f"Cannot listen on 127.0.0.1:{args.port}; another bridge may already be running.", file=sys.stderr)
         return 1
     write_atomic(args.snapshot, store.snapshot())
+    if device:
+        try:
+            key = secrets.token_bytes(32)
+            publish_interaction_key(args.port, key)
+            server.interaction_key = key
+        except OSError as error:
+            print(f"Claude Code interaction unavailable: {error}", file=sys.stderr, flush=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     child = None
     codex_watcher = None
-    codex_stop = threading.Event()
+    watcher_stop = threading.Event()
+    codex_root = codex_sessions_dir() if args.codex_auto else None
+    history_watcher = threading.Thread(target=follow_completions,
+                                      args=(codex_root,
+                                            claude_config_dir() / "projects", store.observe_completions,
+                                            store.completion_history_ready, watcher_stop),
+                                      kwargs={"observe_usage": store.observe_token_usage,
+                                              "codex_archive": codex_root.parent / "archived_sessions" if codex_root else None},
+                                      name="daily-activity", daemon=True)
+    history_watcher.start()
+    names_watcher = threading.Thread(target=follow_session_names,
+                                     args=(store, CodexSessionNames(codex_sessions_dir()),
+                                           ClaudeSessionNames(claude_config_dir() / "projects"), watcher_stop),
+                                     name="session-names", daemon=True)
+    names_watcher.start()
     start = time.monotonic()
     print(f"Agent Desk live bridge: 127.0.0.1:{args.port}\nSnapshot: {args.snapshot.resolve()}", flush=True)
     try:
         if args.codex_auto:
             def publish_codex(event):
-                if codex_stop.is_set():
+                if watcher_stop.is_set():
                     return False
                 store.handle(event)
                 return True
 
             codex_watcher = threading.Thread(target=follow_recent,
-                                             args=(codex_sessions_dir(), publish_codex, codex_stop),
+                                             args=(codex_sessions_dir(), publish_codex, watcher_stop),
                                              name="codex-rollouts", daemon=True)
             codex_watcher.start()
         if args.simulator:
@@ -615,17 +804,28 @@ def main(argv=None):
                 break
             snapshot = store.snapshot()
             write_atomic(args.snapshot, snapshot)
+            store.flush_completions()
             if device:
                 device.publish(snapshot)
             time.sleep(.5)
     except KeyboardInterrupt:
         pass
     finally:
+        watcher_stop.set()
+        history_watcher.join(timeout=3)
+        names_watcher.join(timeout=3)
         if codex_watcher:
-            codex_stop.set()
             codex_watcher.join(timeout=3)
-        server.shutdown(); server.server_close()
+        if device:
+            device.interactions.disconnect()
+        server.shutdown()
+        try:
+            clear_interaction_key(args.port, server.interaction_key)
+        except OSError as error:
+            print(f"Could not clear the Claude Code interaction key: {error}", file=sys.stderr, flush=True)
+        server.server_close()
         store.disconnect()
+        store.flush_completions()
         snapshot = store.snapshot()
         write_atomic(args.snapshot, snapshot)
         if device:

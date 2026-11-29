@@ -10,6 +10,7 @@
 #endif
 
 #define SOURCE_FILE_LIMIT (128L * 1024L)
+#define JSON_SAFE_INTEGER_MAX 9007199254740991.0
 
 typedef struct { agent_state_t state; const char *action, *detail; } demo_step_t;
 static const demo_step_t steps[] = {
@@ -36,6 +37,178 @@ static bool read_string(const cJSON *object, const char *name, char *out, size_t
     if (!cJSON_IsString(item) || strlen(item->valuestring) >= capacity || !agent_utf8_valid(item->valuestring)) return false;
     agent_utf8_copy(out, capacity, item->valuestring);
     return !required || out[0];
+}
+
+static bool valid_local_date(const char *date)
+{
+    if (strlen(date) != 10 || date[4] != '-' || date[7] != '-') return false;
+    for (size_t i = 0; i < 10; ++i)
+        if (i != 4 && i != 7 && (date[i] < '0' || date[i] > '9')) return false;
+
+    unsigned year = (unsigned)strtoul(date, NULL, 10);
+    unsigned month = (unsigned)strtoul(date + 5, NULL, 10);
+    unsigned day = (unsigned)strtoul(date + 8, NULL, 10);
+    static const unsigned month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (!year || month < 1 || month > 12 || !day) return false;
+    bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return day <= month_days[month - 1] + (month == 2 && leap);
+}
+
+static void read_daily_completed(agent_daily_completed_t *out, const cJSON *value)
+{
+    if (!cJSON_IsObject(value)) return;
+    const cJSON *date = cJSON_GetObjectItemCaseSensitive(value, "date");
+    if (!cJSON_IsString(date) || !valid_local_date(date->valuestring)) return;
+
+    uint32_t counts[AGENT_PROVIDER_COUNT];
+    static const char *const keys[] = {[AGENT_CODEX] = "codex", [AGENT_CLAUDE] = "claude"};
+    for (size_t i = 0; i < AGENT_PROVIDER_COUNT; ++i) {
+        const cJSON *count = cJSON_GetObjectItemCaseSensitive(value, keys[i]);
+        if (!cJSON_IsNumber(count) || !isfinite(count->valuedouble) || count->valuedouble < 0 ||
+            count->valuedouble > UINT32_MAX || floor(count->valuedouble) != count->valuedouble) return;
+        counts[i] = (uint32_t)count->valuedouble;
+    }
+    memcpy(out->counts, counts, sizeof(counts));
+    memcpy(out->date, date->valuestring, sizeof(out->date));
+}
+
+static bool read_token_count(const cJSON *item, uint64_t *out)
+{
+    if (!cJSON_IsNumber(item) || !isfinite(item->valuedouble) || item->valuedouble < 0 ||
+        item->valuedouble > JSON_SAFE_INTEGER_MAX || floor(item->valuedouble) != item->valuedouble) return false;
+    *out = (uint64_t)item->valuedouble;
+    return true;
+}
+
+static void read_daily_tokens(agent_daily_tokens_t *out, const cJSON *value)
+{
+    if (!cJSON_IsObject(value)) return;
+    const cJSON *date = cJSON_GetObjectItemCaseSensitive(value, "date");
+    if (!cJSON_IsString(date) || !valid_local_date(date->valuestring) ||
+        !read_token_count(cJSON_GetObjectItemCaseSensitive(value, "total"), &out->total)) return;
+    memcpy(out->date, date->valuestring, sizeof(out->date));
+}
+
+static bool valid_token_model(const char *name)
+{
+    if (!name[0] || !strcmp(name, "*")) return true;
+    const char *alphanumeric = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const char *punctuation = "._:/+-";
+    if (strlen(name) >= AGENT_TOKEN_MODEL_CAPACITY || !strchr(alphanumeric, name[0])) return false;
+    for (const char *p = name + 1; *p; ++p)
+        if (!strchr(alphanumeric, *p) && !strchr(punctuation, *p)) return false;
+    return true;
+}
+
+static bool read_token_history(agent_token_history_t *out, const cJSON *value)
+{
+    if (!cJSON_IsObject(value)) return false;
+    const cJSON *models = cJSON_GetObjectItemCaseSensitive(value, "models");
+    const cJSON *days = cJSON_GetObjectItemCaseSensitive(value, "days");
+    if (!cJSON_IsArray(models) || cJSON_GetArraySize(models) > AGENT_TOKEN_HISTORY_MODELS ||
+        !cJSON_IsArray(days) || cJSON_GetArraySize(days) > AGENT_TOKEN_HISTORY_DAYS) return false;
+
+    const cJSON *item;
+    cJSON_ArrayForEach(item, models) {
+        if (!cJSON_IsString(item) || !valid_token_model(item->valuestring)) return false;
+        for (size_t i = 0; i < out->model_count; ++i)
+            if (!strcmp(out->models[i], item->valuestring)) return false;
+        memcpy(out->models[out->model_count++], item->valuestring, strlen(item->valuestring) + 1);
+    }
+
+    const cJSON *row;
+    cJSON_ArrayForEach(row, days) {
+        agent_token_day_t *day = &out->days[out->count];
+        const cJSON *date = cJSON_GetObjectItemCaseSensitive(row, "date");
+        const cJSON *tokens = cJSON_GetObjectItemCaseSensitive(row, "tokens");
+        if (!cJSON_IsObject(row) || !cJSON_IsString(date) || !valid_local_date(date->valuestring) ||
+            (out->count && strcmp(out->days[out->count - 1].date, date->valuestring) >= 0) ||
+            !cJSON_IsArray(tokens) || (size_t)cJSON_GetArraySize(tokens) != out->model_count) return false;
+        size_t index = 0;
+        cJSON_ArrayForEach(item, tokens)
+            if (!read_token_count(item, &day->tokens[index++])) return false;
+        memcpy(day->date, date->valuestring, sizeof(day->date));
+        ++out->count;
+    }
+    return true;
+}
+
+static bool lower_hex_id(const char *text, size_t length)
+{
+    return strlen(text) == length && strspn(text, "0123456789abcdef") == length;
+}
+
+static bool read_interaction_questions(agent_interaction_t *out, const cJSON *questions)
+{
+    int count = cJSON_GetArraySize(questions);
+    if (!cJSON_IsArray(questions) || count < 1 || count > AGENT_INTERACTION_QUESTION_LIMIT) return false;
+
+    const cJSON *item;
+    cJSON_ArrayForEach(item, questions) {
+        agent_interaction_question_t *question = &out->questions[out->question_count];
+        const cJSON *multi = cJSON_GetObjectItemCaseSensitive(item, "multi_select");
+        const cJSON *options = cJSON_GetObjectItemCaseSensitive(item, "options");
+        int option_count = cJSON_GetArraySize(options);
+        if (!cJSON_IsObject(item) || !read_string(item, "text", question->text, sizeof(question->text), true) ||
+            !cJSON_IsBool(multi) || !cJSON_IsArray(options) ||
+            option_count < 2 || option_count > AGENT_INTERACTION_OPTION_LIMIT) return false;
+
+        question->multi_select = cJSON_IsTrue(multi);
+        const cJSON *item_option;
+        cJSON_ArrayForEach(item_option, options) {
+            agent_interaction_option_t *option = &question->options[question->option_count];
+            if (!cJSON_IsObject(item_option) ||
+                !read_string(item_option, "label", option->label, sizeof(option->label), true) ||
+                !read_string(item_option, "description", option->description, sizeof(option->description), false)) return false;
+            ++question->option_count;
+        }
+        ++out->question_count;
+    }
+    return true;
+}
+
+static bool read_interactions(agent_model_t *model, const cJSON *value)
+{
+    if (!cJSON_IsArray(value) || cJSON_GetArraySize(value) > AGENT_INTERACTION_LIMIT) return false;
+    const cJSON *item;
+    size_t count = 0;
+    cJSON_ArrayForEach(item, value) {
+        agent_interaction_t *interaction = &model->interactions[count];
+        char kind[9];
+        if (!cJSON_IsObject(item) ||
+            !read_string(item, "id", interaction->id, sizeof(interaction->id), true) ||
+            !lower_hex_id(interaction->id, AGENT_INTERACTION_ID_BYTES - 1) ||
+            !read_string(item, "session_id", interaction->session_id, sizeof(interaction->session_id), true) ||
+            strncmp(interaction->session_id, "claude-", 7) || !lower_hex_id(interaction->session_id + 7, 24) ||
+            !read_string(item, "project", interaction->project, sizeof(interaction->project), true) ||
+            !read_string(item, "kind", kind, sizeof(kind), true)) return false;
+
+        for (size_t i = 0; i < count; ++i)
+            if (!strcmp(model->interactions[i].id, interaction->id)) return false;
+
+        interaction->is_question = !strcmp(kind, "question");
+        if (interaction->is_question) {
+            if (!read_interaction_questions(interaction, cJSON_GetObjectItemCaseSensitive(item, "questions"))) return false;
+        } else if (strcmp(kind, "approval") ||
+                   !read_string(item, "tool", interaction->tool, sizeof(interaction->tool), true) ||
+                   !read_string(item, "detail", interaction->detail, sizeof(interaction->detail), true)) {
+            return false;
+        }
+        ++count;
+    }
+    model->interaction_count = count;
+    return true;
+}
+
+/* cJSON exposes decoded strings without lengths, so an escaped NUL can hide
+ * part of a request ID or command. Disable interaction for those frames. */
+static bool has_escaped_nul(const char *json)
+{
+    while ((json = strchr(json, '\\')) != NULL) {
+        if (!strncmp(++json, "u0000", 5)) return true;
+        if (*json) ++json;
+    }
+    return false;
 }
 
 bool agent_source_load_file(agent_model_t *out, const char *path, uint64_t now,
@@ -74,7 +247,7 @@ bool agent_source_parse_json(agent_model_t *out, const char *json_text, uint64_t
     if (overflow) valid = valid && cJSON_IsArray(overflow) && extra <= AGENT_SESSION_LIMIT - AGENT_SESSION_COUNT;
     if (live) valid = valid && cJSON_IsObject(json) && cJSON_IsNumber(timestamp) &&
         isfinite(timestamp->valuedouble) && timestamp->valuedouble >= 0 &&
-        timestamp->valuedouble <= 9007199254740991.0 && floor(timestamp->valuedouble) == timestamp->valuedouble;
+        timestamp->valuedouble <= JSON_SAFE_INTEGER_MAX && floor(timestamp->valuedouble) == timestamp->valuedouble;
     if (!valid) {
         cJSON_Delete(json);
         snprintf(error, cap, "Invalid source session arrays or timestamp");
@@ -110,6 +283,8 @@ bool agent_source_parse_json(agent_model_t *out, const char *json_text, uint64_t
             read_string(item, "state", state, sizeof(state), true) && agent_state_parse(state, &s->state) &&
             cJSON_IsBool(connected) && cJSON_IsBool(demo) && cJSON_IsTrue(demo) != live;
         if (!valid) break;
+        /* Optional display metadata must not prevent a live status update. */
+        read_string(item, "session_name", s->session_name, sizeof(s->session_name), false);
         s->connected = cJSON_IsTrue(connected);
         s->demo = !live;
         if (!s->connected) s->state = AGENT_OFFLINE;
@@ -126,6 +301,17 @@ bool agent_source_parse_json(agent_model_t *out, const char *json_text, uint64_t
         for (int j = 0; j < i; ++j)
             if (model->sessions[j].agent == s->agent && !strcmp(model->sessions[j].session_id, s->session_id)) valid = false;
     }
+    if (valid && live) {
+        read_daily_completed(&model->daily_completed, cJSON_GetObjectItemCaseSensitive(json, "daily_completed"));
+        read_daily_tokens(&model->daily_tokens, cJSON_GetObjectItemCaseSensitive(json, "daily_tokens"));
+        if (read_token_history(&model->token_history, cJSON_GetObjectItemCaseSensitive(json, "token_history")))
+            model->token_history.available = true;
+        else
+            memset(&model->token_history, 0, sizeof(model->token_history));
+        const cJSON *interactions = cJSON_GetObjectItemCaseSensitive(json, "interactions");
+        if (interactions && !has_escaped_nul(json_text) && !read_interactions(model, interactions))
+            memset(model->interactions, 0, sizeof(model->interactions));
+    }
     cJSON_Delete(json);
     if (valid) *out = *model;
     free(model);
@@ -139,7 +325,41 @@ bool agent_source_parse_json(agent_model_t *out, const char *json_text, uint64_t
 
 bool demo_source_load(agent_model_t *out, const char *path, uint64_t now, char *error, size_t cap)
 {
-    return agent_source_load_file(out, path, now, false, NULL, error, cap);
+    if (!agent_source_load_file(out, path, now, false, NULL, error, cap)) return false;
+    /* Illustrative values for the demo mode. Live mode only uses bridge snapshots. */
+    agent_token_history_t *history = &out->token_history;
+    static const struct {
+        char model[AGENT_TOKEN_MODEL_CAPACITY];
+        uint8_t daily_k[AGENT_TOKEN_HISTORY_DAYS];
+    } sample[] = {
+        {"gpt-5.4", {
+            11, 17, 30, 15, 0, 0, 23, 36, 31, 8, 20, 0, 4, 27, 47,
+            39, 25, 34, 12, 0, 41, 37, 29, 57, 34, 13, 0, 36, 51, 27
+        }},
+        {"claude-opus-4-8", {
+            4, 7, 11, 6, 2, 0, 9, 4, 15, 16, 8, 6, 0, 13, 21,
+            11, 10, 16, 4, 0, 7, 21, 13, 14, 23, 4, 8, 12, 30, 19
+        }},
+        {"gpt-5.4-mini", {
+            0, 1, 6, 1, 0, 0, 2, 5, 4, 1, 6, 0, 3, 3, 5,
+            0, 7, 2, 4, 0, 0, 4, 3, 4, 1, 7, 1, 2, 3, 3
+        }},
+        {"claude-sonnet-4-6", {
+            3, 0, 1, 0, 0, 0, 2, 3, 5, 0, 6, 4, 8, 0, 2,
+            1, 7, 0, 1, 0, 4, 0, 6, 3, 2, 0, 0, 1, 0, 1
+        }},
+    };
+    history->available = true;
+    history->count = AGENT_TOKEN_HISTORY_DAYS;
+    history->model_count = sizeof(sample) / sizeof(sample[0]);
+    for (size_t i = 0; i < history->model_count; ++i)
+        memcpy(history->models[i], sample[i].model, sizeof(history->models[i]));
+    for (size_t i = 0; i < AGENT_TOKEN_HISTORY_DAYS; ++i) {
+        agent_token_day_t *day = &history->days[i];
+        snprintf(day->date, sizeof(day->date), "2026-11-%02u", (unsigned)i + 1);
+        for (size_t j = 0; j < history->model_count; ++j) day->tokens[j] = sample[j].daily_k[i] * 1000;
+    }
+    return true;
 }
 
 static unsigned first_phase(agent_state_t state)

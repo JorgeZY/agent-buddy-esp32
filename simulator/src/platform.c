@@ -138,19 +138,41 @@ static SDL_Rect viewport(int w, int h)
     return rect;
 }
 
-static void mouse(agent_platform_t *p, int x, int y, bool pressed)
+static bool pointer_from_mouse(agent_platform_t *p, int x, int y, lv_point_t *point)
 {
     int w, h;
     SDL_GetWindowSize(p->window, &w, &h);
     SDL_Rect rect = viewport(w, h);
-    if (rect.w && rect.h) {
-        bool inside = x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h;
-        if (!inside) {
-            if (p->pressed) agent_platform_pointer(p, p->x, p->y, false);
+    if (x < rect.x || y < rect.y || x >= rect.x + rect.w || y >= rect.y + rect.h) return false;
+    point->x = (x - rect.x) * AGENT_WIDTH / rect.w;
+    point->y = (y - rect.y) * AGENT_HEIGHT / rect.h;
+    return true;
+}
+
+static void mouse(agent_platform_t *p, int x, int y, bool pressed)
+{
+    lv_point_t point;
+    if (pointer_from_mouse(p, x, y, &point)) agent_platform_pointer(p, point.x, point.y, pressed);
+    else if (p->pressed) agent_platform_pointer(p, p->x, p->y, false);
+}
+
+static void scroll_wheel(agent_platform_t *p, const SDL_MouseWheelEvent *wheel)
+{
+    float steps = wheel->preciseY != 0 ? wheel->preciseY : (float)wheel->y;
+    int32_t dy = (int32_t)(steps * (wheel->direction == SDL_MOUSEWHEEL_FLIPPED ? -32 : 32));
+    if (!dy || SDL_GetMouseFocus() != p->window) return;
+    int x, y;
+    SDL_GetMouseState(&x, &y);
+    lv_point_t point;
+    if (!pointer_from_mouse(p, x, y, &point)) return;
+
+    lv_obj_t *screen = lv_display_get_screen_active(p->display);
+    lv_obj_update_layout(screen);
+    for (lv_obj_t *obj = lv_indev_search_obj(screen, &point); obj && obj != screen; obj = lv_obj_get_parent(obj)) {
+        if (lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE) && (lv_obj_get_scroll_dir(obj) & LV_DIR_VER)) {
+            lv_obj_scroll_by_bounded(obj, 0, dy, LV_ANIM_OFF);
             return;
         }
-        agent_platform_pointer(p, (x - rect.x) * AGENT_WIDTH / rect.w,
-            (y - rect.y) * AGENT_HEIGHT / rect.h, pressed);
     }
 }
 #endif
@@ -173,14 +195,7 @@ bool agent_platform_poll(agent_platform_t *p, agent_key_handler_t handler, void 
                     mouse(p, event.button.x, event.button.y, event.type == SDL_MOUSEBUTTONDOWN);
                 break;
             case SDL_MOUSEWHEEL:
-                if (event.wheel.y) {
-                    lv_obj_t *obj = lv_indev_get_scroll_obj(p->pointer);
-                    if (!obj) {
-                        obj = lv_indev_get_active_obj();
-                        while (obj && !lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE)) obj = lv_obj_get_parent(obj);
-                    }
-                    if (obj) lv_obj_scroll_by(obj, 0, event.wheel.y * 32, LV_ANIM_OFF);
-                }
+                scroll_wheel(p, &event.wheel);
                 break;
             case SDL_WINDOWEVENT:
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
@@ -195,6 +210,59 @@ bool agent_platform_poll(agent_platform_t *p, agent_key_handler_t handler, void 
     (void)handler; (void)context;
 #endif
     return p->running;
+}
+
+#ifdef AGENT_SIM_SDL
+static SDL_RWops *open_theme_preference(const char *mode)
+{
+    char *directory = SDL_GetPrefPath("Agent Buddy", "Agent Desk");
+    if (!directory) return NULL;
+    size_t capacity = strlen(directory) + sizeof("theme");
+    char *path = SDL_malloc(capacity);
+    SDL_RWops *file = NULL;
+    if (path) {
+        snprintf(path, capacity, "%stheme", directory);
+        file = SDL_RWFromFile(path, mode);
+        SDL_free(path);
+    }
+    SDL_free(directory);
+    return file;
+}
+#endif
+
+agent_theme_id_t agent_platform_load_theme(const agent_platform_t *p)
+{
+#ifdef AGENT_SIM_SDL
+    if (!p->headless) {
+        SDL_RWops *file = open_theme_preference("rb");
+        if (file) {
+            uint8_t value[2];
+            size_t count = SDL_RWread(file, value, 1, sizeof(value));
+            SDL_RWclose(file);
+            if (count == 1 && value[0] < AGENT_THEME_COUNT) return (agent_theme_id_t)value[0];
+        }
+    }
+#else
+    (void)p;
+#endif
+    return AGENT_THEME_DEFAULT;
+}
+
+bool agent_platform_save_theme(const agent_platform_t *p, agent_theme_id_t theme)
+{
+#ifdef AGENT_SIM_SDL
+    if (!p->headless && (unsigned)theme < AGENT_THEME_COUNT) {
+        SDL_RWops *file = open_theme_preference("wb");
+        if (!file) return false;
+        uint8_t value = (uint8_t)theme;
+        size_t count = SDL_RWwrite(file, &value, 1, 1);
+        return SDL_RWclose(file) == 0 && count == 1;
+    }
+#else
+    (void)p;
+    (void)theme;
+#endif
+    return false;
 }
 
 void agent_platform_present(agent_platform_t *p)

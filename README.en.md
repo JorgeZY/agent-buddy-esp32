@@ -2,61 +2,82 @@
 
 [中文](README.md) · English
 
-A small desk display for Codex and Claude Code. A local bridge on Windows collects events by session, and the desktop simulator and JC4827W543C touchscreen share a 480×272 LVGL interface.
+Agent Desk is a small desk display for Codex and Claude Code. A local Windows bridge tracks sessions and sends their status over USB to a **JC4827W543C**. The device and the desktop simulator share a **480×272 LVGL interface**.
 
 ![Agent Desk desktop simulator preview](simulator/docs/preview.png)
 
 ## Read the display
 
-- Select a session card to see its project, current turn duration, and latest action. Pixel characters change with the provider and session state.
-- Each page shows three cards, with up to 30 session records retained. Swipe across the cards or use the header arrows to page through them. Switch between all sessions and online sessions from the header.
-- Select the task area to inspect the latest available tool call. Handle approvals and questions in the Codex window or Claude Code terminal that raised them.
+- **Select a session.** Each page shows three cards. Multiple sessions in the same project get separate cards. Tap a card to switch the main panel, then swipe across the cards or use the header arrows to change pages. The bridge retains up to 30 session records.
+- **Follow progress.** The main panel shows the session name, elapsed time for the current turn, and current action. Unnamed sessions show their directory name. Pixel characters change with the client and state. A completed turn marks the end of the current reply. The timer freezes when the session stops sending updates for an extended period.
+- **Inspect tool calls.** Tap the character or task area to open details and scroll through the latest available tool call for that turn. A new turn clears the details. Handle approvals and questions in the Codex window or Claude Code terminal that raised them.
+- **Hide offline sessions.** Use the header filter to show online sessions only. Switch back to all sessions to see offline records and their last observed durations.
 
-A completed turn marks the end of the current reply. The elapsed time reflects observed activity and freezes when a session stops sending updates for an extended period. See the [user guide](docs/使用手册.md) for status details and troubleshooting.
+## Start the portable Windows bridge
 
-## Run the demo
+You need a Windows x64 computer, a USB data cable, and a JC4827W543C running **Agent Desk firmware**. Use your existing Codex or Claude Code installation on the computer. [Device setup](docs/claude-code-live.md#jc4827w543c-真机)
 
-Run these commands from the repository root. For a fresh Windows setup, install uv first, then use the setup script to install the build tools and Python dependencies. The demo uses built-in sessions.
+1. Download and fully extract `agent-desk-bridge-windows-x64.zip`. The runtime is bundled, so keep `AgentDeskBridge.exe` and `_internal/` together. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases)
+2. Connect the device over USB and double-click `AgentDeskBridge.exe`. The bridge selects a single recognized ESP USB serial device automatically. If it shows a list, select the port or enter `R` to rescan.
+3. Enter `y` when prompted to register user hooks. Restart Claude Code, then open a session in any project to send events. To see Codex approval prompts, review and trust the hooks in desktop **Settings → Hooks** or CLI `/hooks`.
+4. Keep the bridge window open. `Agent Desk USB connected on COM…` confirms that the device answered the bridge. Press `Ctrl+C` to exit.
+
+To select a port explicitly, run the command below from the extracted folder and replace `COM5` with the port shown in Windows Device Manager. On first use, you can run `--install-user-hooks` separately to register the hooks. Changing COM ports only requires a bridge restart. [Portable bridge guide](docs/bridge-windows.md)
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup-dev.ps1
-.\start-simulator.cmd
+.\AgentDeskBridge.exe --serial-port COM5
 ```
 
-Build requirements, keyboard shortcuts, and headless rendering are covered in the [simulator guide](simulator/README.md) and [Windows development guide](docs/windows-dev.md).
+## Hooks and data flow
 
-## Connect live sessions
+```mermaid
+flowchart LR
+    Claude["Claude Code session events"] --> Hook["User hooks"]
+    Approval["Codex approval events"] --> Hook
+    Hook -->|Local HTTP| Bridge["Agent Desk bridge"]
+    Logs["Local Codex session logs"] --> Bridge
+    Bridge -->|USB serial| Device["JC4827W543C"]
+    Bridge -->|JSON snapshot| Sim["Desktop simulator"]
+```
 
-### Portable Windows bridge
+Claude Code hooks are merged into `~/.claude/settings.json`. Codex approval hooks are merged into `~/.codex/hooks.json`. Setup preserves other hooks and creates a `*.agent-desk.bak` backup the first time it changes an existing file. The user-level setup covers that user's local projects. Hooks store the executable's absolute path, so register them again if you move the extracted folder. [Hook configuration](docs/claude-code-live.md#windows-首次接入)
 
-For a device running Agent Desk firmware, download and fully extract `agent-desk-bridge-windows-x64.zip`, then double-click `AgentDeskBridge.exe`. The bridge detects serial ports and prompts for port selection and hook setup when needed. The package includes its runtime. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases) · [User guide](docs/bridge-windows.md)
+Regular Codex activity comes from local session logs. Hooks send filtered status and tool-call previews to `127.0.0.1:47824`. The bridge uses hashed session identifiers, reads session names from locally saved titles, and limits and redacts tool-call previews. The portable bridge writes its snapshot to `%LOCALAPPDATA%\AgentDesk\desk-live.json` by default. [Snapshot fields and redaction](docs/claude-code-live.md#数据与范围)
 
-### Run from source
+## Troubleshooting
 
-Follow the [live setup guide](docs/claude-code-live.md) to install the user hooks. Both launchers discover active local Codex sessions, and approved Codex hooks enable permission prompts on the display. Claude Code reports events through its user hooks.
-
-| Where to display sessions | Windows command |
+| Symptom | What to check |
 | --- | --- |
-| Desktop window | `.\start-agent-desk-live.cmd` |
-| JC4827W543C running Agent Desk firmware | `.\start-agent-desk-usb.cmd --serial-port COM3` |
+| The serial port is missing or unavailable | Check the USB data cable, Device Manager, and the device firmware. Close any previous bridge or serial monitor using that port. |
+| The bridge reports that its port is in use | Close the other Agent Desk bridge listening on local port `47824`. |
+| Connected with no sessions visible | Switch the filter to all sessions, use `/hooks` in the client to check registration, then start a new turn. |
+| Check session updates separately from USB connectivity | In PowerShell, use `Invoke-RestMethod` with `http://127.0.0.1:47824/status` and `http://127.0.0.1:47824/device`. |
 
-For USB, replace `COM3` with the port shown in Windows Device Manager. See the [device setup guide](docs/claude-code-live.md#jc4827w543c-真机) for firmware builds and USB checks.
-
-The local bridge records session metadata and sends filtered tool-call previews to the display. See the [snapshot and redaction details](docs/claude-code-live.md#数据与范围).
+See the [user manual](docs/使用手册.md) for more status details and troubleshooting.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `simulator/` | Shared LVGL interface, desktop runner, fonts, and tests |
-| `agent_desk_device/` | Display, touch, and USB serial input for the JC4827W543C |
-| `bridge/` | Local hooks, the Codex session adapter, and the state bridge |
-| `tools/` | Windows development setup, bridge packaging, firmware build, and touch test |
-| `case/` | Printable enclosure models and assembly notes |
-| `agent_buddy/`, `firmware/` | Reference firmware source and binaries |
+| [`simulator/`](simulator/README.md) | Shared LVGL interface, session model, pixel animations, fonts, and desktop simulator |
+| [`agent_desk_device/`](agent_desk_device/) | Agent Desk display, touch, and USB serial receiver for the device |
+| [`bridge/`](bridge/) | Portable entry point in `desk_app.py`, state aggregation in `desk_bridge.py`, and client integration in `desk_hook.py` and `codex_desk.py` |
+| [`tools/`](tools/) | Windows development setup and scripts to build the bridge package and device firmware |
+| [`case/`](case/) | Printable JC4827W543C enclosures and fit gauges |
+| [`agent_buddy/`](agent_buddy/) and [`firmware/`](firmware/) | Original Agent Buddy firmware source and binaries |
 
-For an optional enclosure, see the [Quiet Desk V3.1 fit checks and assembly notes](case/jc4827-desk-v3.1/README.zh-CN.md). The [roadmap](docs/agent-desk-roadmap.md) records ideas under consideration for Agent Desk.
+The optional [Quiet Desk V3.1 enclosure](case/jc4827-desk-v3.1/README.zh-CN.md) includes STL and STEP files, a PCB hole gauge, and a USB-C fit gauge. [Feature roadmap](docs/agent-desk-roadmap.md)
 
 ## Credits and license
 
-This repository retains reference firmware and assets from bruc3van’s Agent Buddy project. Agent Desk adds its session bridge, LVGL interface, and JC4827W543C device build. [Reference project](https://github.com/bruc3van/agent-buddy-esp32) · [MIT license](LICENSE)
+Agent Desk builds on bruc3van's Agent Buddy project. This repository retains the original implementation alongside the extensions for the multi-session Agent Desk display. [Upstream project](https://github.com/bruc3van/agent-buddy-esp32) · [Reference commit `4617769`](https://github.com/bruc3van/agent-buddy-esp32/commit/461776971332713a48ac3b3c45f5f63cd35d6f75)
+
+| Path | Reuse |
+| --- | --- |
+| `agent_buddy/`, `firmware/` | Original firmware source and binaries from the reference commit. Root `setup.cmd` and `setup.sh` still serve that firmware. |
+| `bridge/agent_bridge.py`, `bridge/buddy.py` | Original computer-side bridge and management tools. The portable bridge uses `desk_bridge.py`, and the USB device runs the firmware built from `agent_desk_device/`. |
+| `case/model.py`, `case/stl/` | Original enclosure. The Snap V2 and Quiet Desk V3 `base_model.py` files reuse upstream modeling code. Quiet Desk V3.1 iterates on the V3 design. |
+| `docs/images/`, `promo/`, `tools/touch_test/` | Reference assets, promo sources, and the touch test. The README preview was rendered by the Agent Desk simulator. |
+| `simulator/`, `agent_desk_device/`, `bridge/desk_*.py` | Agent Desk extensions for the shared LVGL interface, device receiver, and multi-session bridge. The device build reuses the Arduino board configuration in the original `firmware/manifest.json`. |
+
+The upstream copyright notice is retained. The fonts and Windows bridge dependencies carry their respective licenses. [MIT license](LICENSE) · [Font license](simulator/fonts/OFL.txt) · [Bridge dependency licenses](bridge/licenses/)

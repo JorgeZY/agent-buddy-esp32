@@ -34,7 +34,8 @@ add_library(agent_model STATIC src/agent_model.c src/demo_source.c src/live_sour
 target_include_directories(agent_model PUBLIC src)
 target_include_directories(agent_model PRIVATE "${cjson_SOURCE_DIR}")
 target_link_libraries(agent_model PRIVATE cjson)
-add_library(agent_ui STATIC src/agent_ui.c src/agent_theme.c src/pixel_animation.c fonts/agent_font_12.c fonts/agent_font_16.c fonts/agent_font_24.c fonts/agent_pixel.c)
+add_library(agent_ui STATIC src/agent_ui.c src/agent_theme.c src/pixel_animation.c
+  fonts/agent_font_12.c fonts/agent_font_16.c fonts/agent_font_24.c fonts/agent_session_cjk_16.c fonts/agent_pixel.c)
 target_include_directories(agent_ui PUBLIC src)
 target_link_libraries(agent_ui PUBLIC agent_model lvgl::lvgl)
 if(NOT MSVC)
