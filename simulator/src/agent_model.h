@@ -8,6 +8,12 @@
 #define AGENT_SESSION_LIMIT 30
 #define AGENT_SESSION_LABEL_CAPACITY 128
 #define AGENT_DETAIL_CAPACITY 4096
+#define AGENT_PAST_TOOL_LIMIT 4
+#define AGENT_WORKER_LIMIT 8
+#define AGENT_CONTEXT_SAMPLES 12
+#define AGENT_TOOL_NAME_CAPACITY 121
+#define AGENT_CHANGED_FILE_LIMIT 5
+#define AGENT_CHANGED_FILE_CAPACITY 256
 #define AGENT_TOKEN_HISTORY_DAYS 30
 #define AGENT_TOKEN_HISTORY_MODELS 32
 #define AGENT_TOKEN_MODEL_CAPACITY 64
@@ -22,6 +28,31 @@ typedef enum {
     AGENT_ERROR, AGENT_IDLE, AGENT_OFFLINE, AGENT_STATE_COUNT
 } agent_state_t;
 
+typedef enum { AGENT_RESULT_UNKNOWN, AGENT_RESULT_OK, AGENT_RESULT_FAILED } agent_tool_status_t;
+
+typedef struct {
+    agent_tool_status_t status;
+    uint32_t duration_ms;
+    bool duration_known;
+} agent_tool_outcome_t;
+
+typedef struct {
+    char name[AGENT_TOOL_NAME_CAPACITY];
+    char preview[513];
+    agent_tool_outcome_t outcome;
+} agent_past_tool_t;
+
+typedef struct {
+    char id[25], role[41], tool[AGENT_TOOL_NAME_CAPACITY], preview[161];
+    agent_state_t state;
+    uint32_t elapsed_seconds;
+} agent_worker_t;
+
+typedef struct {
+    uint8_t samples[AGENT_CONTEXT_SAMPLES], count, before, after;
+    bool compacting, has_before, has_after;
+} agent_context_t;
+
 typedef struct {
     agent_kind_t agent;
     char session_id[64];
@@ -29,6 +60,17 @@ typedef struct {
     char session_name[AGENT_SESSION_LABEL_CAPACITY];
     char action[256];
     char detail[AGENT_DETAIL_CAPACITY];
+    char last_tool[AGENT_TOOL_NAME_CAPACITY];
+    uint32_t tool_count;
+    agent_tool_outcome_t last_outcome;
+    size_t previous_count;
+    agent_past_tool_t previous_tools[AGENT_PAST_TOOL_LIMIT];
+    size_t changed_count;
+    char changed_files[AGENT_CHANGED_FILE_LIMIT][AGENT_CHANGED_FILE_CAPACITY];
+    uint64_t last_completed_ms;
+    agent_context_t context;
+    uint8_t worker_count;
+    agent_worker_t workers[AGENT_WORKER_LIMIT];
     agent_state_t state;
     bool connected, demo, elapsed_known;
     uint64_t elapsed_ms, anchor_ms;
@@ -77,7 +119,10 @@ typedef struct {
     char session_id[40];
     char project[AGENT_SESSION_LABEL_CAPACITY];
     char tool[121];
+    char preview[513];
     char detail[1537];
+    /* Local monotonic deadline. Zero means an older bridge provided no TTL. */
+    uint64_t expires_ms;
     bool is_question;
     size_t question_count;
     agent_interaction_question_t questions[AGENT_INTERACTION_QUESTION_LIMIT];
@@ -86,6 +131,7 @@ typedef struct {
 typedef struct {
     agent_session_t sessions[AGENT_SESSION_LIMIT];
     size_t session_count;
+    uint64_t generated_at_ms;
     size_t selected;
     agent_daily_completed_t daily_completed;
     agent_daily_tokens_t daily_tokens;

@@ -1,6 +1,7 @@
 param(
     [string]$ArduinoCli,
-    [switch]$UseProjectToolchain
+    [switch]$UseProjectToolchain,
+    [ValidateRange(1, 64)][int]$Jobs = 8
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,7 @@ Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/agent_desk_device.
 Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/panel_color.h') -Destination $sketch -Force
 Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/lv_conf.h') -Destination $libraries -Force
 Copy-Item -LiteralPath (Join-Path $project 'simulator/lv_conf.h') -Destination (Join-Path $libraries 'agent_lv_conf_common.h') -Force
-foreach ($file in @('agent_model.c', 'agent_model.h', 'agent_ui.c', 'agent_ui.h', 'agent_theme.c', 'agent_theme.h', 'agent_filter_labels.h',
+foreach ($file in @('agent_model.c', 'agent_model.h', 'agent_ui.c', 'agent_ui.h', 'desk_views.c', 'desk_views.h', 'desk_review.c', 'desk_review.h', 'agent_theme.c', 'agent_theme.h', 'agent_filter_labels.h',
                     'demo_source.c', 'demo_source.h', 'live_source.c', 'live_source.h', 'pixel_animation.c',
                     'pixel_animation.h', 'pixel_robot.h', 'utf8.c', 'utf8.h')) {
     Copy-Item -LiteralPath (Join-Path $project "simulator/src/$file") -Destination $source -Force
@@ -62,6 +63,6 @@ if ($UseProjectToolchain -and (Test-Path (Join-Path $compiler '.archive-verified
                      '--build-property', "runtime.tools.esptool_py.path=$esptool")
 }
 
-& $ArduinoCli compile --fqbn $board --jobs 8 --library $lvgl --build-path $build --output-dir $binaries @properties $sketch
+& $ArduinoCli compile --fqbn $board --jobs $Jobs --library $lvgl --build-path $build --output-dir $binaries @properties $sketch
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Output $binaries

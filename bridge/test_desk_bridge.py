@@ -16,7 +16,7 @@ import urllib.request
 
 from desk_bridge import (CARD_COUNT, MAX_SESSIONS, USB_CHUNK_BYTES, USB_LINE_BYTES,
                          DeskDevice, DeskServer, DeskStore, codex_approval_settings,
-                         install_user_hooks, settings, user_hooks_configured, write_atomic, write_codex_hooks)
+                         install_user_hooks, settings, user_hooks_configured, write_atomic, write_codex_hooks, usb_json)
 from desk_daily import MAX_TOKEN_COUNT
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
 from desk_hook import sanitize_event
@@ -159,6 +159,154 @@ class DeskStateTests(unittest.TestCase):
     def test_recent_preview_survives_completion_and_resets_per_turn(self):
         self.event("UserPromptSubmit")
         self.assertEqual(self.record()["detail"], "")
+        self.event("PreToolUse", tool_name="Read", tool_input={"file_path": "app.py"}, tool_use_id="read")
+        self.event("PreToolUse", tool_name="Edit", tool_input={"file_path": "app.py", "new_string": "PRIVATE"})
+        command = {"tool_name": "Bash", "tool_input": {"command": "pytest --token PRIVATE"}}
+        self.event("PreToolUse", tool_use_id="test", **command)
+        self.event("PreToolUse", tool_use_id="test", **command)
+        self.event("PermissionRequest", **command)
+        self.event("PostToolUse", tool_response="PRIVATE", **command)
+        self.event("PostToolUse", tool_name="Read", tool_use_id="read")
+        self.event("Stop")
+        row = self.record()
+        self.assertEqual((row["tool_count"], row["last_tool"], row["detail"]), (3, "Bash", "pytest --token [redacted]"))
+        self.assertEqual(row["previous_tools"], [{"name": "Edit", "preview": "app.py"},
+                                                 {"name": "Read", "preview": "app.py", "outcome": {"status": "ok"}}])
+        self.assertNotIn("PRIVATE", json.dumps(row))
+        self.event("UserPromptSubmit")
+        self.assertEqual(self.record()["detail"], "")
+        self.assertNotIn("tool_count", self.record())
+        self.assertNotIn("previous_tools", self.record())
+
+    def test_parallel_results_match_only_the_original_call_and_do_not_leak_output(self):
+        self.event("UserPromptSubmit")
+        for key in ("a", "b", "c"):
+            self.event("PreToolUse", tool_use_id=key, tool_name="Edit",
+                       tool_input={"file_path": f"src/{key}.c", "new_string": "PRIVATE"})
+        self.event("PostToolUseFailure", tool_use_id="b", tool_name="Edit", duration_ms=1409,
+                   error="PRIVATE_ERROR")
+        self.event("PostToolUse", tool_use_id="a", tool_name="Edit", duration_ms=0,
+                   tool_response={"data": "PRIVATE_RESPONSE"})
+        self.event("PostToolUse", tool_use_id="c", tool_name="Read", duration_ms=200)
+        self.event("PostToolUse", tool_name="Edit")
+        self.event("PostToolUse", tool_use_id="b", tool_name="Edit")
+        row = self.record()
+        self.assertNotIn("last_outcome", row)
+        self.assertEqual(row["previous_tools"][0]["outcome"], {"status": "failed", "duration_ms": 1409})
+        self.assertEqual(row["previous_tools"][1]["outcome"], {"status": "ok", "duration_ms": 0})
+        self.assertEqual(row["changed_files"], ["src/a.c"])
+        self.assertNotIn("PRIVATE", json.dumps(row))
+        self.event("PostToolUse", tool_use_id="c", tool_name="Edit", duration_ms=True)
+        self.assertEqual(self.record()["last_outcome"], {"status": "ok"})
+        self.assertEqual(self.record()["changed_files"], ["src/c.c", "src/a.c"])
+
+    def test_write_list_is_bounded_and_tracks_successful_files_per_turn(self):
+        self.event("UserPromptSubmit", prompt_id="one")
+        self.event("PreToolUse", tool_use_id="slow", tool_name="Edit", tool_input={"file_path": "first.c"})
+        for i in range(8):
+            self.event("PreToolUse", tool_use_id=str(i), tool_name="Write",
+                       tool_input={"file_path": f"src/{i}.c", "content": "PRIVATE"})
+            self.event("PostToolUse", tool_use_id=str(i), tool_name="Write", duration_ms=23)
+        self.event("PostToolUse", tool_use_id="slow", tool_name="Edit")
+        self.event("PreToolUse", tool_use_id="repeat", tool_name="Edit", tool_input={"file_path": "src/5.c"})
+        self.event("PostToolUse", tool_use_id="repeat", tool_name="Edit", duration_ms=100)
+        self.event("PostToolUse", tool_use_id="slow", tool_name="Edit")
+        self.event("SessionStart", source="compact")
+        self.event("Stop")
+        row = self.record()
+        self.assertEqual(row["changed_files"], ["src/5.c", "first.c", "src/7.c", "src/6.c", "src/4.c"])
+        self.assertEqual(row["last_outcome"], {"status": "ok", "duration_ms": 100})
+        self.assertNotIn("PRIVATE", json.dumps(row))
+        self.event("UserPromptSubmit", prompt_id="two")
+        self.event("PostToolUse", tool_use_id="slow", tool_name="Edit", prompt_id="one")
+        self.assertNotIn("changed_files", self.record())
+        self.assertNotIn("last_outcome", self.record())
+
+    def test_unconfirmed_calls_are_not_changes_and_utf8_paths_keep_the_filename(self):
+        for tool in ("Read", "Bash", "mcp__foo__Edit"):
+            self.event("PreToolUse", tool_use_id=tool, tool_name=tool, tool_input={"file_path": "test.txt"})
+            self.event("PostToolUse", tool_use_id=tool, tool_name=tool)
+        denied = dict(tool_use_id="denied", tool_name="Write", tool_input={"file_path": "denied.txt"})
+        self.event("PreToolUse", **denied)
+        self.event("PermissionRequest", **denied)
+        self.event("PostToolBatch", tool_calls=[denied])
+        self.assertNotIn("changed_files", self.record())
+        self.assertNotIn("last_outcome", self.record())
+        path = "目录/" * 150 + "中文.c"
+        self.event("PreToolUse", tool_use_id="long", tool_name="Write", tool_input={"file_path": path})
+        self.event("PostToolUse", tool_use_id="long", tool_name="Write", duration_ms=-1)
+        actual = self.record()["changed_files"][0]
+        self.assertTrue(actual.startswith("...") and actual.endswith("中文.c"))
+        self.assertLessEqual(len(actual.encode()), 255)
+        self.assertEqual(self.record()["last_outcome"], {"status": "ok"})
+        self.event("SessionStart", source="clear")
+        self.assertNotIn("changed_files", self.record())
+
+    def test_tool_trail_is_bounded_per_claude_turn_and_never_shows_previous_arguments_for_another_tool(self):
+        self.event("UserPromptSubmit")
+        for i in range(9):
+            self.event("PreToolUse", tool_name="Read", tool_input={"file_path": f"{i}/" + "汉" * 400})
+        self.event("PreToolUse", tool_name="mcp__custom__lookup", tool_input={"path": "PRIVATE"})
+        self.event("PreToolUse", "other", tool_name="Read", tool_input={"file_path": "other"})
+        self.event("PreToolUse", agent="codex", tool_name="Bash", tool_input={"command": "ls"})
+        row = self.record()
+        self.assertEqual(row["tool_count"], 10)
+        self.assertEqual(row["detail"], "Tool: mcp__custom__lookup")
+        self.assertNotIn("PRIVATE", json.dumps(row))
+        self.assertNotIn("tool_count", self.store.snapshot()["sessions"][0])
+        self.assertEqual([x["preview"][0] for x in row["previous_tools"]], list("8765"))
+        for call in row["previous_tools"]:
+            self.assertLessEqual(len(call["preview"].encode("utf-8")), 512)
+            self.assertTrue(call["preview"].endswith("..."))
+        self.event("SessionStart", source="compact")
+        self.assertEqual(self.record()["tool_count"], 10)
+        self.event("SessionStart", source="clear")
+        self.assertNotIn("previous_tools", self.record())
+
+    def test_late_approval_is_suppressed_but_new_invocation_can_repeat_the_same_input(self):
+        self.event("UserPromptSubmit", prompt_id="one")
+        request = {"prompt_id": "one", "tool_name": "Write",
+                   "tool_input": {"file_path": r"E:\Projects\agent-buddy-esp32\check.txt", "content": "PRIVATE"}}
+        self.event("PreToolUse", tool_use_id="a", **request)
+        self.event("PostToolBatch", prompt_id="one", tool_calls=[
+            {"tool_use_id": "a", "tool_name": "Write", "tool_input": {"file_path": "check.txt", "content": "PRIVATE"}}])
+        self.event("PermissionRequest", **request)
+        self.assertEqual(self.record()["state"], "thinking")
+        self.event("PreToolUse", tool_use_id="b", **request)
+        self.event("PermissionRequest", **request)
+        self.assertEqual((self.record()["state"], self.record()["tool_count"]), ("waiting", 2))
+        self.event("UserPromptSubmit", prompt_id="two")
+        self.event("PreToolUse", tool_use_id="c", **request)
+        self.event("PostToolUseFailure", tool_use_id="b", **request)
+        self.assertNotIn("tool_count", self.record())
+        self.assertEqual(self.record()["state"], "thinking")
+        self.event("Stop", prompt_id="two")
+        self.event("PreToolUse", prompt_id="two", tool_name="AskUserQuestion", tool_use_id="d")
+        self.assertEqual(self.record()["state"], "done")
+
+    def test_duplicate_tool_hook_is_not_counted_after_it_scrolls_out_of_view(self):
+        for i in [*range(9), 1]:
+            self.event("PreToolUse", prompt_id="one", tool_name="Read", tool_use_id=str(i),
+                       tool_input={"file_path": f"src/{i}.py"})
+        self.assertEqual((self.record()["tool_count"], self.record()["detail"]), (9, "src/8.py"))
+
+    def test_question_survives_parallel_tool_and_subagent_stop(self):
+        self.event("UserPromptSubmit", prompt_id="turn")
+        self.event("PreToolUse", prompt_id="turn", tool_name="AskUserQuestion",
+                   tool_use_id="question", tool_input={"questions": ["PRIVATE"]})
+        self.event("PreToolUse", prompt_id="turn", tool_name="Read", tool_input={"file_path": "app.py"})
+        self.event("PostToolUse", prompt_id="turn", tool_name="Read", tool_input={"file_path": "app.py"})
+        self.event("Stop", prompt_id="turn", agent_id="worker")
+        self.event("StopFailure", prompt_id="turn", agent_id="worker")
+        self.event("Notification", notification_type="permission_prompt")
+        self.assertEqual(self.record()["state"], "waiting")
+        self.assertEqual(self.record()["action"], "请回到终端回答")
+        self.assertEqual(self.record()["detail"], "Tool: AskUserQuestion")
+        self.assertNotIn("PRIVATE", json.dumps(self.store.snapshot()))
+        self.event("PostToolUse", prompt_id="turn", tool_name="AskUserQuestion", tool_use_id="question",
+                   tool_input={"answers": {"PRIVATE": "PRIVATE"}})
+        self.assertEqual((self.record()["state"], self.record()["detail"]), ("thinking", "app.py"))
+        self.assertNotIn("PRIVATE", json.dumps(self.store.snapshot()))
 
     def test_claude_approval_waits_for_its_own_tool_result(self):
         first = {"tool_name": "Bash", "tool_input": {"command": "curl --token FIRST_SECRET https://example.test"}}
@@ -191,6 +339,8 @@ class DeskStateTests(unittest.TestCase):
         self.assertEqual(self.record()["state"], "waiting")
         self.event("Notification", notification_type="idle_prompt")
         self.assertEqual(self.record()["state"], "idle")
+
+    def test_preview_survives_unknown_result_and_clears_on_prompt(self):
         command = "git diff\n\nrg --files"
         self.event("PreToolUse", tool_name="Bash", tool_input={"command": command})
         for event in ("PermissionRequest", "PostToolUseFailure", "PostToolUse", "Stop", "SessionEnd"):
@@ -483,6 +633,63 @@ class DeskHTTPTests(unittest.TestCase):
         self.assertEqual(mac, interaction_mac(self.server.interaction_key, "reply", nonce, body))
         self.assertFalse(device.interactions.display_entries())
 
+    def test_usb_deadline_does_not_restart_or_accept_late_replies(self):
+        device = self.attach_interactive_device()
+        clock = FakeClock()
+        device.interactions.clock = clock
+        value = {"session_id": "claude-" + "3" * 24, "project": "test project", "kind": "approval",
+                 "tool": "Bash", "detail": "CWD /tmp\nCommand\ngit status\nEnd", "preview": "git status"}
+        request, result, _ = self.start_interaction(value)
+        rid = self.wait_for_interaction(device)
+        self.assertEqual(device.interactions.display_entries()[0]["remaining_ms"], 25000)
+        clock.value += 18.5
+        entry = device.interactions.display_entries()[0]
+        self.assertEqual((entry["remaining_ms"], entry["preview"]), (6500, "git status"))
+        clock.value += 6.5
+        device.interactions.resolve_device_line(f"interaction {rid} allow".encode())
+        self.assertEqual(device.interactions.display_entries(), [])
+        request.join(2)
+        self.assertEqual(result, [(204, None, b"")])
+
+    def test_parallel_batch_cancels_only_its_own_pending_question(self):
+        device = self.attach_interactive_device()
+        sid, turn = "claude-" + "4" * 24, "1" * 24
+        payload = {"session_id": sid, "project": "demo", "kind": "question", "turn_id": turn,
+                   "tool_use_id": "2" * 24, "tool_input_id": "3" * 24, "questions": [{
+                       "text": "Color?", "multi_select": False,
+                       "options": [{"label": "Red"}, {"label": "Blue"}]}]}
+        request, result, _ = self.start_interaction(payload)
+        rid = self.wait_for_interaction(device)
+        event = {"agent": "claude", "session_id": sid, "turn_id": turn}
+        device.interactions.observe({**event, "hook_event_name": "Stop", "subagent": True})
+        device.interactions.observe({**event, "hook_event_name": "PostToolBatch",
+                                     "completed_tool_inputs": ["3" * 24], "completed_tool_uses": ["4" * 24]})
+        self.assertEqual(device.interactions.display_entries()[0]["id"], rid)
+        device.interactions.observe({**event, "hook_event_name": "PostToolBatch",
+                                     "completed_tool_inputs": [], "completed_tool_uses": ["2" * 24]})
+        request.join(2)
+        self.assertEqual(result, [(204, None, b"")])
+        self.assertFalse(device.interactions.display_entries())
+
+    def test_late_signed_hook_does_not_reopen_a_completed_approval(self):
+        device = self.attach_interactive_device()
+        value = {"session_id": "claude-" + "3" * 24, "turn_id": "4" * 24, "tool_input_id": "5" * 24,
+                 "project": "test project", "kind": "approval", "tool": "Bash", "detail": "git status"}
+        event = {**value, "agent": "claude"}
+        device.interactions.observe({**event, "hook_event_name": "PostToolBatch",
+                                     "completed_tool_inputs": [value["tool_input_id"]]})
+        request, result, _ = self.start_interaction(value)
+        request.join(2)
+        self.assertEqual(result, [(204, None, b"")])
+        self.assertFalse(device.interactions.display_entries())
+        device.interactions.observe({**event, "hook_event_name": "PreToolUse", "tool_use_id": "6" * 24})
+        request, result, _ = self.start_interaction(value)
+        self.wait_for_interaction(device)
+        device.interactions.observe({**event, "hook_event_name": "Stop"})
+        request.join(2)
+        self.assertEqual(result, [(204, None, b"")])
+        self.assertFalse(device.interactions.display_entries())
+
     def test_usb_disconnect_releases_a_waiting_hook(self):
         device = self.attach_interactive_device()
         request, result, _ = self.start_interaction({"session_id": "claude-" + "1" * 24, "project": "test project",
@@ -524,6 +731,41 @@ class DeskUSBTests(unittest.TestCase):
         frame = b"".join(chunks)
         self.assertLessEqual(len(frame), USB_LINE_BYTES)
         self.assertEqual(json.loads(frame), snapshot)
+
+    def test_30_claude_trails_reserve_space_for_complete_usb_approvals(self):
+        store = DeskStore()
+        for i in range(MAX_SESSIONS):
+            for j in range(5):
+                sid = f"claude-{i:024x}"
+                store.handle({"agent": "claude", "session_id": sid,
+                              "hook_event_name": "PreToolUse", "tool_name": "X" * 120,
+                              "project": '"' * 127, "tool_preview": "\\" * PREVIEW_BYTES})
+                store.session_names[sid] = '"' * 127
+        snapshot = store.snapshot()
+        self.assertLessEqual(len(usb_json(snapshot)) + 1, USB_LINE_BYTES)
+        self.assertEqual(len(snapshot["sessions"][0]["detail"]), PREVIEW_BYTES)
+        self.assertTrue(any(item.get("previous_tools") for item in snapshot["sessions"]))
+        for session in snapshot["sessions"] + snapshot["overflow_sessions"]:
+            session["changed_files"] = [f"{j}" + "\\" * 250 for j in range(5)]
+            session["last_outcome"] = {"status": "failed", "duration_ms": 3823}
+        history = snapshot["token_history"]
+        history["models"] = [f"{i:02}" + "x" * 61 for i in range(32)]
+        for day in history["days"]:
+            day["tokens"] = [MAX_TOKEN_COUNT] * 32
+        original = usb_json(snapshot)
+        entries = [{"id": f"{i:032x}", "session_id": f"claude-{i:024x}", "project": "demo",
+                    "kind": "approval", "tool": "Write", "detail": "\\" * PREVIEW_BYTES,
+                    "remaining_ms": 22500} for i in range(8)]
+        device = self.device(b"DESK/1 PSRAM=1 CAPACITY=30 MODEL_TOKEN_HISTORY=1 INTERACTION=1\n")
+        with patch("desk_bridge.time.sleep"), patch.object(device.interactions, "display_entries", return_value=entries):
+            device.publish(snapshot)
+        frame = b"".join(call.args[0] for call in device.link.write.call_args_list).splitlines()[0]
+        self.assertLessEqual(len(frame) + 1, USB_LINE_BYTES)
+        sent = json.loads(frame)
+        self.assertEqual(sent["interactions"], entries)
+        self.assertEqual(len(sent["overflow_sessions"]), MAX_SESSIONS - CARD_COUNT)
+        self.assertEqual(len(sent["sessions"][0]["detail"]), PREVIEW_BYTES)
+        self.assertEqual(usb_json(snapshot), original)
 
     def test_legacy_device_receives_only_first_three(self):
         store = DeskStore()

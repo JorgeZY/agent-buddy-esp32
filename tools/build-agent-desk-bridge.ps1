@@ -1,4 +1,10 @@
 # Build the portable Windows x64 bridge and its ZIP without modifying bridge/.venv.
+param(
+    # A side-by-side test build keeps the installed bridge at its existing path.
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')]
+    [string]$OutputSubfolder
+)
+
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Build this package on Windows x64.' }
 
@@ -9,7 +15,12 @@ $outputRoot = Join-Path $projectRoot 'output'
 $bundleName = 'agent-desk-bridge'
 $zipName = 'agent-desk-bridge-windows-x64.zip'
 
-foreach ($folder in @($toolsRoot, $buildRoot, $outputRoot)) {
+$folders = @($toolsRoot, $buildRoot, $outputRoot)
+if ($OutputSubfolder) {
+    $outputRoot = Join-Path $outputRoot $OutputSubfolder
+    $folders += $outputRoot
+}
+foreach ($folder in $folders) {
     if (!(Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
     $item = Get-Item -LiteralPath $folder -Force
     if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

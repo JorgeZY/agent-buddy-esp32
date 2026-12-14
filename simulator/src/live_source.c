@@ -20,15 +20,32 @@ void live_source_init(live_source_t *source, agent_model_t *model, uint64_t now)
     }
 }
 
+static bool expire_interactions(agent_model_t *model, uint64_t now)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < model->interaction_count; ++i) {
+        const agent_interaction_t *request = &model->interactions[i];
+        if (request->expires_ms && request->expires_ms <= now) continue;
+        if (kept != i) model->interactions[kept] = *request;
+        ++kept;
+    }
+    if (kept == model->interaction_count) return false;
+    memset(model->interactions + kept, 0, (model->interaction_count - kept) * sizeof(*model->interactions));
+    model->interaction_count = kept;
+    return true;
+}
+
 bool live_source_expire(live_source_t *source, agent_model_t *model, uint64_t now)
 {
-    if (!source->has_snapshot || source->stale || now < source->expires_ms) return false;
+    if (!source->has_snapshot || source->stale) return false;
+    if (now < source->expires_ms) return expire_interactions(model, now);
     size_t count = agent_model_session_count(model);
     for (size_t i = 0; i < count; ++i) {
         agent_session_t *s = &model->sessions[i];
         if (s->connected)
             agent_session_transition(s, AGENT_OFFLINE, "实时状态未知", s->detail, source->expires_ms);
     }
+    memset(model->interactions, 0, model->interaction_count * sizeof(*model->interactions));
     model->interaction_count = 0;
     source->stale = true;
     return true;
@@ -37,7 +54,8 @@ bool live_source_expire(live_source_t *source, agent_model_t *model, uint64_t no
 bool live_source_accept(live_source_t *source, agent_model_t *model, agent_model_t *incoming,
                         uint64_t generated, uint64_t age, uint64_t now)
 {
-    if (age >= AGENT_LIVE_STALE_MS || (source->has_snapshot && generated <= source->generated_at_ms)) return false;
+    if (incoming->interaction_count > AGENT_INTERACTION_LIMIT || age >= AGENT_LIVE_STALE_MS ||
+        (source->has_snapshot && generated <= source->generated_at_ms)) return false;
     size_t old_count = agent_model_session_count(model);
     size_t count = agent_model_session_count(incoming);
     size_t old_selected = model->selected < old_count ? model->selected : 0;
@@ -51,7 +69,33 @@ bool live_source_accept(live_source_t *source, agent_model_t *model, agent_model
     if (!incoming->daily_completed.date[0]) incoming->daily_completed = model->daily_completed;
     if (!incoming->daily_tokens.date[0]) incoming->daily_tokens = model->daily_tokens;
     if (!incoming->token_history.available) incoming->token_history = model->token_history;
-    *model = *incoming;
+    expire_interactions(incoming, now + age);
+    for (size_t i = 0; i < incoming->interaction_count; ++i) {
+        agent_interaction_t *request = &incoming->interactions[i];
+        if (request->expires_ms) request->expires_ms -= age;
+        for (size_t j = 0; j < model->interaction_count; ++j) {
+            const agent_interaction_t *old = &model->interactions[j];
+            if (!strcmp(old->id, request->id) && old->expires_ms &&
+                (!request->expires_ms || old->expires_ms < request->expires_ms))
+                request->expires_ms = old->expires_ms;
+        }
+    }
+    expire_interactions(incoming, now);
+    /* The UI holds a stable model pointer. Avoid copying unused slots from
+     * the scratch buffer on every heartbeat, and clear slots that just left. */
+    memcpy(model->sessions, incoming->sessions, count * sizeof(*model->sessions));
+    if (old_count > count) memset(model->sessions + count, 0, (old_count - count) * sizeof(*model->sessions));
+    model->session_count = count;
+    model->generated_at_ms = incoming->generated_at_ms;
+    model->selected = incoming->selected;
+    model->daily_completed = incoming->daily_completed;
+    model->daily_tokens = incoming->daily_tokens;
+    model->token_history = incoming->token_history;
+    size_t requests = incoming->interaction_count;
+    memcpy(model->interactions, incoming->interactions, requests * sizeof(*model->interactions));
+    if (model->interaction_count > requests)
+        memset(model->interactions + requests, 0, (model->interaction_count - requests) * sizeof(*model->interactions));
+    model->interaction_count = requests;
     source->generated_at_ms = generated;
     source->expires_ms = now + AGENT_LIVE_STALE_MS - age;
     source->has_snapshot = true;

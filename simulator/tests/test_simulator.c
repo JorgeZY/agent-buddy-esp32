@@ -15,6 +15,15 @@ LV_FONT_DECLARE(agent_pixel_14)
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
+/* LVGL normally stops in an infinite loop after a failed allocation. Surface
+ * the actual error immediately on constrained builds instead of hanging CI. */
+static void fail_on_display_error(lv_log_level_t level, const char *message)
+{
+    if (level < LV_LOG_LEVEL_ERROR) return;
+    fprintf(stderr, "LVGL: %s\n", message);
+    exit(1);
+}
+
 static void click(agent_platform_t *platform, int x, int y)
 {
     lv_tick_inc(40);
@@ -264,7 +273,7 @@ static void clock_behavior(agent_platform_t *platform, agent_model_t *model)
     model->daily_tokens = (agent_daily_tokens_t){.date = "2026-11-26", .total = 1234567};
     click(platform, 450, 19);
     CHECK(agent_ui_settings_visible(ui) && has_label(screen, "显示时间"));
-    click(platform, 327, 26);
+    click_label(platform, screen, "显示时间");
     CHECK(agent_ui_clock_visible(ui) && count_visible_labels(screen, "--") == 6);
     CHECK(has_label(screen, "等待时间"));
     CHECK(!has_label(screen, "点此返回") && !has_label(screen, ":--"));
@@ -447,7 +456,12 @@ static void clock_behavior(agent_platform_t *platform, agent_model_t *model)
     CHECK(agent_ui_clock_visible(ui));
     lv_refr_now(NULL);
     click(platform, 420, 248);
-    CHECK(!agent_ui_clock_visible(ui));
+    CHECK(!agent_ui_clock_visible(ui) && agent_ui_token_history_visible(ui));
+    CHECK(has_label(screen, "等待用量数据"));
+    click_label(platform, screen, "返回");
+    CHECK(agent_ui_clock_visible(ui) && !agent_ui_token_history_visible(ui));
+    click(platform, 120, 130);
+    CHECK(!agent_ui_clock_visible(ui) && !agent_ui_settings_visible(ui));
     agent_ui_update(ui, 319999, false);
     CHECK(!agent_ui_clock_visible(ui));
     agent_ui_update(ui, 320000, false);
@@ -468,6 +482,663 @@ static void clock_behavior(agent_platform_t *platform, agent_model_t *model)
     CHECK(!agent_ui_clock_visible(ui));
     agent_ui_update(ui, 1060000, false);
     CHECK(agent_ui_clock_visible(ui));
+    agent_ui_destroy(ui);
+}
+
+static void dashboard_shortcuts(agent_platform_t *platform, agent_model_t *model)
+{
+    lv_obj_t *screen = lv_screen_active();
+    memset(model, 0, sizeof(*model));
+    model->session_count = AGENT_SESSION_LIMIT;
+    for (size_t i = 0; i < model->session_count; ++i) {
+        agent_session_t *s = &model->sessions[i];
+        snprintf(s->session_id, sizeof(s->session_id), "jump-%u", (unsigned)i);
+        agent_session_transition(s, AGENT_WAITING, "", "", 0);
+    }
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    CHECK(ui);
+    lv_obj_t *waiting = find_label(screen, "待确认 30");
+    CHECK(waiting);
+    lv_obj_update_layout(screen);
+    CHECK(lv_obj_get_width(waiting) <= lv_obj_get_content_width(lv_obj_get_parent(waiting)));
+    click_label(platform, screen, "出错 0");
+    CHECK(model->selected == 0);
+    for (size_t i = 1; i <= AGENT_SESSION_LIMIT; ++i) {
+        click_label(platform, screen, "待确认 30");
+        CHECK(model->selected == i % AGENT_SESSION_LIMIT);
+        CHECK(agent_ui_session_page(ui) == model->selected / AGENT_SESSION_COUNT);
+    }
+    agent_session_transition(&model->sessions[1], AGENT_THINKING, "", "", 1);
+    agent_session_transition(&model->sessions[6], AGENT_WORKING, "", "", 1);
+    agent_session_transition(&model->sessions[11], AGENT_ERROR, "", "", 1);
+    model->sessions[11].agent = AGENT_CLAUDE;
+    model->sessions[12].connected = false;
+    agent_ui_update(ui, 1, false);
+    CHECK(has_label(screen, "待确认 26"));
+    click_label(platform, screen, "运行 2");
+    CHECK(model->selected == 1);
+    click_label(platform, screen, "运行 2");
+    CHECK(model->selected == 6 && agent_ui_session_page(ui) == 2);
+    click_label(platform, screen, "出错 1");
+    CHECK(model->selected == 11 && agent_ui_session_page(ui) == 9);
+    CHECK(agent_ui_dashboard_shows_provider(ui, AGENT_CLAUDE));
+    click_label(platform, screen, "待确认 26");
+    CHECK(model->selected == 0 && agent_ui_session_page(ui) == 0);
+    click_label(platform, screen, "全部");
+    click_label(platform, screen, "出错 1");
+    CHECK(agent_ui_hides_offline(ui) && model->selected == 11);
+    agent_ui_destroy(ui);
+}
+
+static const agent_interaction_t *review_request(void *owner, const agent_session_t *s)
+{
+    agent_interaction_t *request = owner;
+    return !strcmp(request->session_id, s->session_id) ? request : NULL;
+}
+
+static void review_journal(agent_model_t *model)
+{
+    live_source_t source;
+    live_source_init(&source, model, 0);
+    agent_session_t *cx = &model->sessions[0], *a = &model->sessions[1], *b = &model->sessions[2];
+    strcpy(cx->session_id, "codex-one");
+    strcpy(a->session_id, "claude-one");
+    strcpy(b->session_id, "claude-two");
+    strcpy(a->project, "desk");
+    strcpy(b->project, "desk");
+    agent_session_transition(cx, AGENT_DONE, "", "", 0);
+    agent_session_transition(a, AGENT_ERROR, "", "", 0);
+    agent_session_transition(b, AGENT_WORKING, "", "", 0);
+    cx->last_completed_ms = 98000;
+    model->generated_at_ms = 100000;
+    static desk_review_t review;
+    desk_review_begin(&review, model, 100, 1439);
+    desk_review_update(&review, model, 140, 1439, NULL, NULL);
+    CHECK(!review.count);
+    agent_session_transition(a, AGENT_WORKING, "", "", 150);
+    desk_review_update(&review, model, 150, 1439, NULL, NULL);
+    agent_session_transition(a, AGENT_ERROR, "", "", 200);
+    /* Stop and SessionEnd arrived in the same host frame. */
+    cx->last_completed_ms = 100100;
+    agent_session_transition(cx, AGENT_OFFLINE, "", "", 200);
+    agent_interaction_t request;
+    init_interaction(&request, 'a', "desk");
+    strcpy(request.session_id, b->session_id);
+    request.expires_ms = 300;
+    agent_session_transition(b, AGENT_WAITING, "", "", 200);
+    desk_review_update(&review, model, 200, 1439, review_request, &request);
+    CHECK(review.count == 3 && review.totals[REVIEW_WAIT] == 1 && review.totals[REVIEW_ERROR] == 1);
+    CHECK(!strcmp(review.entries[review.order[0]].id, "claude-two"));
+    CHECK(review.entries[review.order[2]].kind == REVIEW_DONE && !review.entries[review.order[2]].live);
+    /* The status hook may still say waiting after the touch prompt expired. */
+    desk_review_update(&review, model, 300, 1439, review_request, &request);
+    CHECK(review.count == 2 && !review.totals[REVIEW_WAIT]);
+    agent_session_transition(a, AGENT_WORKING, "", "", 350);
+    desk_review_update(&review, model, 120100, 1, review_request, &request);
+    CHECK(review.count == 1 && review.duration == 120000 && review.end_minute == 1);
+    review.frozen = true;
+    agent_session_transition(a, AGENT_DONE, "", "", 120500);
+    desk_review_update(&review, model, 180000, 2, NULL, NULL);
+    CHECK(review.count == 1 && review.duration == 120000 && review.end_minute == 1);
+}
+
+static void studio_workflow(agent_platform_t *platform, agent_model_t *model)
+{
+    live_source_t live;
+    live_source_init(&live, model, 0);
+    model->session_count = AGENT_SESSION_LIMIT;
+    for (unsigned i = 0; i < AGENT_SESSION_LIMIT; ++i) {
+        agent_session_t *s = &model->sessions[i];
+        s->agent = i % 2 ? AGENT_CODEX : AGENT_CLAUDE;
+        snprintf(s->session_id, sizeof(s->session_id), "%s-%024x", i % 2 ? "codex" : "claude", i);
+        strcpy(s->project, "long-repository-with-duplicate-terminals");
+        agent_session_transition(s, AGENT_WORKING, "Run", "git status", 0);
+    }
+    agent_session_t *s = &model->sessions[0];
+    s->worker_count = AGENT_WORKER_LIMIT;
+    for (unsigned i = 0; i < AGENT_WORKER_LIMIT; ++i) {
+        agent_worker_t *member = &s->workers[i];
+        snprintf(member->id, sizeof(member->id), "%024x", 30 + i);
+        strcpy(member->role, "Explore");
+        strcpy(member->tool, "Read");
+        strcpy(member->preview, "src/agent_model.h");
+        member->state = AGENT_WORKING;
+    }
+    lv_obj_t *screen = lv_screen_active();
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    interaction_capture_t capture = {.accept = true};
+    agent_ui_set_interaction_callback(ui, capture_interaction, &capture);
+    CHECK(ui);
+    agent_ui_update(ui, 1000, false);
+    CHECK(has_label(screen, "小队 8"));
+    click(platform, 67, 86);
+    CHECK(agent_ui_page(ui) == DESK_TEAM && !agent_ui_details_visible(ui));
+    for (int i = 0; i < 5; ++i) {
+        swipe(platform, 380, 115, 91, 115);
+        click(platform, 365, 91);
+        agent_ui_update(ui, 2000 + i * 100, false);
+        CHECK(agent_ui_page(ui) == DESK_TEAM);
+    }
+    agent_worker_t swap = s->workers[3];
+    s->workers[3] = s->workers[0];
+    s->workers[0] = swap;
+    s->workers[3].state = AGENT_DONE;
+    agent_ui_update(ui, 3000, false);
+    CHECK(agent_ui_page(ui) == DESK_TEAM);
+    s->worker_count = 0;
+    agent_ui_update(ui, 4000, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME && !has_label(screen, "小队 8"));
+    click(platform, 450, 18);
+    click_label(platform, screen, "夜景");
+    CHECK(agent_ui_page(ui) == DESK_CITY && !agent_ui_settings_visible(ui));
+    agent_ui_update(ui, 122000, false);
+    CHECK(!agent_ui_clock_visible(ui));
+    /* Reorder under a held touch. Its release must never jump to a new window. */
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 240, 179, true);
+    agent_session_t *a = &model->sessions[1], *b = &model->sessions[3];
+    char id[64];
+    strcpy(id, a->session_id);
+    strcpy(a->session_id, b->session_id);
+    strcpy(b->session_id, id);
+    agent_ui_update(ui, 122040, false);
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 240, 179, false);
+    CHECK(agent_ui_page(ui) == DESK_CITY && !model->selected);
+    swipe(platform, 360, 164, 108, 164);
+    click(platform, 375, 25);
+    click(platform, 244, 165);
+    CHECK(model->selected == 7 && agent_ui_session_page(ui) == 2 && agent_ui_page(ui) == DESK_HOME);
+
+    struct tm local = {.tm_year=126, .tm_mon=11, .tm_mday=13, .tm_hour=23, .tm_min=58};
+    agent_ui_set_clock_time(ui, &local);
+    click(platform, 450, 19);
+    click_label(platform, screen, "离席");
+    CHECK(agent_ui_page(ui) == DESK_AWAY);
+    agent_interaction_t *req = &model->interactions[0];
+    init_interaction(req, 'a', "desk");
+    strcpy(req->session_id, model->sessions[8].session_id);
+    req->expires_ms = 280000;
+    for (size_t i = 0; i < AGENT_SESSION_LIMIT; ++i) {
+        agent_session_transition(&model->sessions[i], i == 6 ? AGENT_ERROR : AGENT_DONE, "", "", 262000);
+    }
+    model->interaction_count = 1;
+    local.tm_mday = 14;
+    local.tm_hour = 0;
+    local.tm_min = 1;
+    agent_ui_set_clock_time(ui, &local);
+    agent_ui_update(ui, 262000, false);
+    click(platform, 232, 240);
+    CHECK(agent_ui_page(ui) == DESK_REVIEW);
+    click(platform, 120, 113);
+    CHECK(model->selected == 8 && !capture.calls && agent_ui_page(ui) == DESK_HOME);
+    click(platform, 450, 19);
+    click_label(platform, screen, "回顾");
+    CHECK(agent_ui_page(ui) == DESK_REVIEW);
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 132, 112, true);
+    req->id[0] = 'b';
+    agent_ui_update(ui, 263000, false);
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 132, 112, false);
+    CHECK(agent_ui_page(ui) == DESK_REVIEW && !capture.calls);
+    click(platform, 120, 113);
+    CHECK(model->selected == 6 && agent_ui_page(ui) == DESK_HOME && !capture.calls);
+    click(platform, 450, 19);
+    click_label(platform, screen, "回顾");
+    swipe(platform, 345, 133, 100, 133);
+    click(platform, 435, 25);
+    CHECK(!capture.calls && agent_ui_page(ui) == DESK_HOME);
+    click(platform, 450, 19);
+    CHECK(has_label(screen, "离席") && !has_label(screen, "回顾"));
+    agent_ui_settings(ui, false);
+    agent_ui_destroy(ui);
+}
+
+static void claude_workflow(agent_platform_t *platform, agent_model_t *model)
+{
+    live_source_t source;
+    live_source_init(&source, model, 0);
+    lv_obj_t *screen = lv_screen_active();
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    CHECK(ui);
+    agent_ui_update(ui, 0, false);
+    CHECK(!agent_ui_session_on_page(ui, 0) && has_label(screen, "等待会话"));
+
+    agent_session_t *s = &model->sessions[1];
+    strcpy(s->session_id, "claude-0123456789abcdef0123abcd");
+    strcpy(s->project, "desk-demo");
+    agent_session_transition(s, AGENT_WORKING, "运行命令", "git status", 1000);
+    s->tool_count = 6;
+    strcpy(s->last_tool, "Bash");
+    s->previous_count = 2;
+    strcpy(s->previous_tools[0].name, "Edit");
+    strcpy(s->previous_tools[0].preview, "C:\\workspace\\desk-demo\\src\\panel.c");
+    strcpy(s->previous_tools[1].name, "Read");
+    strcpy(s->previous_tools[1].preview, "src/测试.c");
+    agent_ui_update(ui, 1000, false);
+    CHECK(model->selected == 1 && agent_ui_session_on_page(ui, 0) == s && !agent_ui_session_on_page(ui, 1));
+    CHECK(has_label(screen, "会话 1") && has_label(screen, "Bash  ·  运行命令"));
+    CHECK(has_label(screen, "src\\panel.c") && has_label(screen, "src/测试.c"));
+    click_label(platform, screen, "工具记录  ·  本轮 6 次");
+    CHECK(agent_ui_details_visible(ui) && has_label(screen, "#6   Bash") && has_label(screen, "#4   Read"));
+    CHECK(has_label(screen, s->previous_tools[0].preview) && has_label(screen, "最近 3 条  ·  本轮 6 次"));
+    strcpy(s->previous_tools[1].preview, "new.c");
+    agent_ui_update(ui, 1500, false);
+    lv_obj_t *overlay = lv_obj_get_parent(lv_obj_get_parent(find_label(screen, "关闭")));
+    CHECK(has_label(overlay, "new.c") && !has_label(overlay, "src/测试.c"));
+    click_label(platform, screen, "关闭");
+    CHECK(has_label(screen, "new.c") && !has_label(screen, "src/测试.c"));
+
+    s->context = (agent_context_t){.samples = {0, 82, 26}, .count = 3, .has_before = true,
+                                   .has_after = true, .before = 82, .after = 26};
+    agent_ui_update(ui, 1550, false);
+    click_label(platform, screen, "上下文 26%");
+    CHECK(agent_ui_page(ui) == DESK_CONTEXT && !agent_ui_details_visible(ui));
+    CHECK(!agent_ui_dashboard_shows_provider(ui, AGENT_CLAUDE));
+    s->context.samples[2] = 0;
+    agent_ui_update(ui, 1600, false);
+    click(platform, 429, 23);
+    CHECK(agent_ui_page(ui) == DESK_HOME && has_label(screen, "上下文 0%"));
+    click(platform, 80, 115);
+    CHECK(has_label(screen, "#6   Bash"));
+    click_label(platform, screen, "关闭");
+    click_label(platform, screen, "上下文 0%");
+    memset(&s->context, 0, sizeof(s->context));
+    agent_ui_update(ui, 1700, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME && !has_label(screen, "上下文 0%"));
+
+    agent_session_t *cx = &model->sessions[0], *other = &model->sessions[2];
+    strcpy(cx->session_id, "codex-0123456789abcdef01234567");
+    agent_session_transition(cx, AGENT_WORKING, "运行命令", "codex test", 2000);
+    *other = *s;
+    strcpy(other->session_id, "claude-0123456789abcdef01239876");
+    agent_session_transition(other, AGENT_IDLE, "等待输入", "", 2000);
+    agent_ui_update(ui, 2000, false);
+    CHECK(has_label(screen, "CLAUDE CODE  abcd") && has_label(screen, "CLAUDE CODE  9876"));
+    CHECK(has_label(screen, "运行 2") && has_label(screen, "工具 6 次"));
+    click(platform, 450, 19);
+    CHECK(has_label(screen, "Token 用量") && has_label(screen, "显示时间"));
+    click_label(platform, screen, "返回");
+    CHECK(has_label(screen, "会话 3") && has_label(screen, "CODEX") && has_label(screen, "运行 2"));
+    CHECK(agent_ui_session_on_page(ui, 0) == cx && agent_ui_session_on_page(ui, 1) == s);
+    agent_session_transition(s, AGENT_DONE, "本轮回复结束", s->detail, 3000);
+    agent_ui_set_idle_seconds(ui, 30);
+    agent_ui_update(ui, 3000, false);
+    agent_ui_update(ui, 33000, false);
+    CHECK(!agent_ui_clock_visible(ui)); /* A live Codex task keeps the shared dashboard awake. */
+    agent_session_transition(cx, AGENT_DONE, "本轮回复结束", cx->detail, 33000);
+    agent_ui_update(ui, 33000, false);
+    agent_ui_update(ui, 63000, false);
+    CHECK(agent_ui_clock_visible(ui));
+    agent_session_transition(s, AGENT_WAITING, "请回到终端确认", s->detail, 64000);
+    agent_ui_update(ui, 64000, false);
+    CHECK(!agent_ui_clock_visible(ui) && has_label(screen, "请回到终端确认"));
+
+    interaction_capture_t capture = {.accept = true};
+    agent_interaction_t *r = &model->interactions[0];
+    init_interaction(r, 'a', "desk-demo");
+    strcpy(r->session_id, s->session_id);
+    strcpy(r->preview, "git diff");
+    r->expires_ms = 70100;
+    model->interaction_count = 1;
+    agent_ui_update(ui, 64100, false);
+    CHECK(!has_label(screen, "审批")); /* Read-only simulator. */
+    agent_ui_set_interaction_callback(ui, capture_interaction, &capture);
+    agent_ui_update(ui, 64101, false);
+    CHECK(has_label(screen, "Bash  ·  剩余 6 秒") && has_label(screen, "git diff"));
+    click(platform, 80, 115);
+    CHECK(agent_ui_details_visible(ui) && has_label(screen, "git status"));
+    click_label(platform, screen, "关闭");
+    CHECK(has_label(screen, "git diff"));
+    /* Never redirect a touch in progress to a replacement request. */
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 396, 137, true);
+    r->id[0] = 'b';
+    agent_ui_update(ui, 65000, false);
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 396, 137, false);
+    CHECK(!has_label(screen, "工具审批") && !capture.calls);
+    agent_ui_update(ui, 66100, false);
+    click_label(platform, screen, "审批");
+    CHECK(has_label(screen, "desk-demo  abcd") && has_label(screen, "剩余 4 秒"));
+    agent_ui_update(ui, 69101, false);
+    CHECK(has_label(screen, "剩余 1 秒"));
+    agent_ui_update(ui, 70100, false);
+    click_label(platform, screen, "允许一次");
+    CHECK(!capture.calls && has_label(screen, "请求已结束"));
+    click_label(platform, screen, "返回");
+    CHECK(!has_label(screen, "审批") && has_label(screen, "git status"));
+    init_interaction(r, 'c', "desk-demo");
+    strcpy(r->session_id, other->session_id);
+    r->expires_ms = 95000;
+    r->is_question = true;
+    r->question_count = 1;
+    r->questions[0].option_count = 2;
+    strcpy(r->questions[0].text, "Pick a color");
+    strcpy(r->questions[0].options[0].label, "Blue");
+    strcpy(r->questions[0].options[1].label, "Red");
+    agent_ui_update(ui, 71000, false);
+    CHECK(!has_label(screen, "回答") && has_label(screen, "待处理 1") && has_label(screen, "待确认 2"));
+    click_label(platform, screen, "待确认 2");
+    CHECK(model->selected == 2 && has_label(screen, "回答") && has_label(screen, "Pick a color"));
+    click_label(platform, screen, "回答");
+    click_label(platform, screen, "Blue");
+    click_label(platform, screen, "提交");
+    CHECK(capture.calls == 1 && !strcmp(capture.id, r->id) && !strcmp(capture.action, "answer") && capture.masks[0] == 1);
+    model->interaction_count = 0;
+    agent_ui_update(ui, 72000, false);
+    click_label(platform, screen, "返回");
+    live_source_init(&source, model, 73000);
+    strcpy(cx->session_id, "codex-0123456789abcdef01234567");
+    agent_session_transition(cx, AGENT_WORKING, "运行命令", "codex test", 73000);
+    agent_ui_update(ui, 73000, false);
+    CHECK(has_label(screen, "会话 1") && has_label(screen, "已连接"));
+    CHECK(agent_ui_dashboard_shows_provider(ui, AGENT_CODEX));
+    CHECK(agent_ui_session_on_page(ui, 0) == cx && has_label(screen, "运行 1"));
+    agent_ui_destroy(ui);
+}
+
+static void count_display_flush(lv_event_t *event)
+{
+    ++*(unsigned *)lv_event_get_user_data(event);
+}
+
+static void review_workflow(agent_platform_t *platform, agent_model_t *model)
+{
+    live_source_t source;
+    live_source_init(&source, model, 0);
+    lv_obj_t *screen = lv_screen_active();
+    agent_session_t *s = &model->sessions[1];
+    strcpy(s->session_id, "claude-0123456789abcdef0123abcd");
+    strcpy(s->project, "desk-demo");
+    agent_session_transition(s, AGENT_WORKING, "运行命令", "git diff", 0);
+    s->tool_count = 6;
+    strcpy(s->last_tool, "Bash");
+    s->previous_count = 2;
+    s->previous_tools[0] = (agent_past_tool_t){"Edit", "src/main.c", {AGENT_RESULT_OK, 42, true}};
+    s->previous_tools[1] = (agent_past_tool_t){"Bash", "pytest -q", {AGENT_RESULT_FAILED, 1280, true}};
+    s->changed_count = 2;
+    strcpy(s->changed_files[0], "src/main.c");
+    strcpy(s->changed_files[1], "simulator\\src\\测试.c");
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    CHECK(ui);
+    agent_ui_update(ui, 0, false);
+    CHECK(has_label(screen, "改动文件 2") && has_label(screen, "main.c"));
+    CHECK(has_label(screen, LV_SYMBOL_OK) && has_label(screen, LV_SYMBOL_CLOSE));
+    click(platform, 75, 225);
+    CHECK(agent_ui_details_visible(ui) && has_label(screen, "本轮最近 2 个文件"));
+    lv_obj_t *overlay = lv_obj_get_parent(lv_obj_get_parent(find_label(screen, "关闭")));
+    CHECK(has_label(overlay, "测试.c") && has_label(overlay, "simulator\\src\\") && !has_label(overlay, "git diff"));
+    click_label(platform, overlay, "工具记录");
+    CHECK(has_label(overlay, "#6   Bash") && has_label(overlay, "成功  ·  42ms") && has_label(overlay, "失败  ·  1.2s"));
+    s->last_outcome = (agent_tool_outcome_t){AGENT_RESULT_OK, 0, true};
+    agent_ui_update(ui, 1250, false);
+    CHECK(has_label(overlay, "成功  ·  0ms"));
+    s->last_outcome = (agent_tool_outcome_t){.status = AGENT_RESULT_FAILED};
+    agent_ui_update(ui, 1500, false);
+    CHECK(has_label(overlay, "失败") && !has_label(overlay, "成功  ·  0ms"));
+
+    /* The opaque sheet must not keep flushing the hidden timer and sprite. */
+    lv_refr_now(NULL);
+    unsigned flushes = 0;
+    lv_display_t *display = lv_display_get_default();
+    lv_display_add_event_cb(display, count_display_flush, LV_EVENT_FLUSH_START, &flushes);
+    for (unsigned i = 0; i < 12; ++i) {
+        lv_tick_inc(180);
+        agent_ui_update(ui, 2000 + i * 180, false);
+        lv_timer_handler();
+        lv_refr_now(NULL);
+    }
+    CHECK(flushes == 0);
+    CHECK(lv_display_remove_event_cb_with_user_data(display, count_display_flush, &flushes) == 1);
+
+    click_label(platform, overlay, "改动文件 2");
+    CHECK(has_label(overlay, "main.c") && !has_label(overlay, "失败"));
+    strcpy(s->changed_files[0], "README.md");
+    agent_ui_update(ui, 4500, false);
+    CHECK(has_label(overlay, "README.md") && !has_label(overlay, "main.c"));
+    click_label(platform, overlay, "关闭");
+    agent_session_transition(s, AGENT_ERROR, "工具返回错误", "git diff", 4550);
+    agent_ui_update(ui, 4550, false);
+    CHECK(has_label(screen, "Bash  ·  失败"));
+    s->last_outcome = (agent_tool_outcome_t){AGENT_RESULT_OK, 2540, true};
+    agent_session_transition(s, AGENT_DONE, "本轮回复结束", "git diff", 4600);
+    agent_ui_update(ui, 4600, false);
+    CHECK(has_label(screen, "Bash  ·  成功  ·  2.5s"));
+    /* A pending permission can replace the latest tool while files remain available. */
+    s->last_tool[0] = 0;
+    strcpy(s->changed_files[0], "README.txt");
+    agent_session_transition(s, AGENT_WAITING, "请回到终端确认", "git add .", 4650);
+    agent_ui_update(ui, 4650, false);
+    CHECK(has_label(screen, "README.txt"));
+    click(platform, 75, 225);
+    CHECK(has_label(overlay, "README.txt"));
+    agent_session_transition(s, AGENT_WORKING, "运行命令", "", 4700);
+    s->changed_count = s->previous_count = s->tool_count = 0;
+    s->last_tool[0] = s->detail[0] = 0;
+    s->last_outcome = (agent_tool_outcome_t){0};
+    agent_ui_update(ui, 4800, false);
+    CHECK(has_label(overlay, "会话详情") && !has_label(overlay, "README.md"));
+    click_label(platform, overlay, "关闭");
+    CHECK(!has_label(screen, "改动文件 2") && !has_label(screen, "main.c") && !has_label(screen, "工具记录"));
+
+    model->session_count = 5;
+    for (size_t i = 0; i < model->session_count; ++i) {
+        if (i == 1) continue;
+        agent_session_t *other = &model->sessions[i];
+        other->agent = AGENT_CODEX;
+        snprintf(other->session_id, sizeof(other->session_id), "codex-%024x", (unsigned)i);
+        snprintf(other->project, sizeof(other->project), "code-%u", (unsigned)i);
+        agent_session_transition(other, AGENT_WORKING, "运行命令", "git status", 0);
+    }
+    model->selected = 0;
+    agent_ui_update(ui, 5000, false);
+    swipe(platform, 80, 92, 212, 92);
+    CHECK(model->selected == 4 && agent_ui_session_page(ui) == 1 && !agent_ui_details_visible(ui));
+    swipe(platform, 338, 91, 124, 91);
+    CHECK(model->selected == 0 && agent_ui_session_page(ui) == 0);
+    swipe(platform, 310, 135, 180, 135);
+    CHECK(model->selected == 1 && !agent_ui_details_visible(ui));
+    interaction_capture_t capture = {.accept = true};
+    model->interaction_count = 1;
+    agent_interaction_t *request = &model->interactions[0];
+    init_interaction(request, 'a', s->project);
+    strcpy(request->session_id, s->session_id);
+    request->expires_ms = 30000;
+    agent_ui_set_interaction_callback(ui, capture_interaction, &capture);
+    agent_ui_update(ui, 5100, false);
+    CHECK(has_label(screen, "审批"));
+    swipe(platform, 401, 136, 196, 136);
+    CHECK(model->selected == 2 && !has_label(screen, "工具审批") && !capture.calls);
+    swipe(platform, 315, 139, 310, 65);
+    CHECK(model->selected == 2 && !agent_ui_details_visible(ui));
+    agent_ui_destroy(ui);
+}
+
+static void daily_shortcuts(agent_platform_t *platform, agent_model_t *model)
+{
+    live_source_t source;
+    live_source_init(&source, model, 0);
+    lv_obj_t *screen = lv_screen_active();
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    CHECK(ui);
+    struct tm now = {.tm_year = 126, .tm_mon = 11, .tm_mday = 13, .tm_hour = 9, .tm_min = 59};
+    model->daily_tokens = (agent_daily_tokens_t){.date = "2026-12-13", .total = 143000};
+    model->daily_completed = (agent_daily_completed_t){.date = "2026-12-13", .counts = {4, 14}};
+    agent_ui_set_clock_time(ui, &now);
+    agent_ui_update(ui, 0, false);
+    CHECK(has_label(screen, "09:59") && has_label(screen, "今日用量  ·  143k Token"));
+    CHECK(has_label(screen, "完成 14 轮") && has_label(screen, "完成 4 轮"));
+    click_label(platform, screen, "桌面时钟");
+    CHECK(agent_ui_clock_visible(ui));
+    click(platform, 215, 102);
+    CHECK(!agent_ui_clock_visible(ui));
+    strcpy(model->sessions[0].session_id, "codex-0123456789abcdef01234567");
+    agent_session_transition(&model->sessions[0], AGENT_IDLE, "等待输入", "", 0);
+    agent_ui_update(ui, 500, false);
+    CHECK(!has_label(screen, "桌面时钟") && has_label(screen, "今日用量  ·  143k Token"));
+    click(platform, 243, 208);
+    CHECK(agent_ui_token_history_visible(ui));
+    click_label(platform, screen, "返回");
+    CHECK(!agent_ui_settings_visible(ui) && has_label(screen, "完成 14 轮"));
+    strcpy(model->sessions[1].session_id, "claude-0123456789abcdef01234567");
+    agent_session_transition(&model->sessions[1], AGENT_THINKING, "分析任务", "", 0);
+    agent_ui_update(ui, 750, false);
+    CHECK(has_label(screen, "完成 18 轮") && has_label(screen, "143k Token"));
+    CHECK(label_area(screen, "143k Token").x1 >= 320);
+    click(platform, 395, 217);
+    CHECK(agent_ui_token_history_visible(ui));
+    click_label(platform, screen, "返回");
+    CHECK(!agent_ui_settings_visible(ui));
+    now.tm_mday = 14;
+    agent_ui_set_clock_time(ui, &now);
+    agent_ui_update(ui, 1000, false);
+    CHECK(!has_label(screen, "完成 18 轮") && !has_label(screen, "143k Token"));
+    strcpy(model->sessions[0].session_id, "offline-codex-1");
+    agent_session_transition(&model->sessions[0], AGENT_OFFLINE, "", "", 1000);
+    agent_ui_update(ui, 1200, false);
+    CHECK(has_label(screen, "等待同步") && !has_label(screen, "完成 14 轮"));
+    strcpy(model->daily_tokens.date, "2026-12-14");
+    model->daily_tokens.total = 0;
+    agent_ui_update(ui, 1500, false);
+    CHECK(has_label(screen, "今日用量  ·  0 Token"));
+    agent_ui_destroy(ui);
+}
+
+/* Exercise large previews after visiting a full model list. */
+static void claude_capacity(agent_platform_t *platform, agent_ui_t *ui, agent_model_t *model)
+{
+    live_source_t source;
+    live_source_init(&source, model, 0);
+    model->session_count = AGENT_SESSION_LIMIT;
+    for (size_t i = 0; i < model->session_count; ++i) {
+        agent_session_t *s = &model->sessions[i];
+        s->agent = AGENT_CLAUDE;
+        snprintf(s->session_id, sizeof(s->session_id), "claude-%024x", (unsigned)i);
+        strcpy(s->project, "shared-project");
+        agent_session_transition(s, AGENT_WAITING, "请回到终端确认", "", 0);
+        memset(s->detail, 'x', 1536);
+        strcpy(s->last_tool, "Bash");
+        s->tool_count = 1234;
+        s->last_outcome = (agent_tool_outcome_t){AGENT_RESULT_OK, 102400, true};
+        s->changed_count = AGENT_CHANGED_FILE_LIMIT;
+        for (size_t j = 0; j < s->changed_count; ++j) {
+            memset(s->changed_files[j], 'p', sizeof(s->changed_files[j]) - 1);
+            strcpy(s->changed_files[j] + sizeof(s->changed_files[j]) - 10, "/sample.c");
+        }
+        s->previous_count = AGENT_PAST_TOOL_LIMIT;
+        for (size_t j = 0; j < s->previous_count; ++j) {
+            strcpy(s->previous_tools[j].name, "Read");
+            s->previous_tools[j].outcome = (agent_tool_outcome_t){AGENT_RESULT_FAILED, 86400000, true};
+            memset(s->previous_tools[j].preview, 'p', sizeof(s->previous_tools[j].preview) - 1);
+        }
+    }
+    model->interaction_count = AGENT_INTERACTION_LIMIT;
+    for (size_t i = 0; i < model->interaction_count; ++i) {
+        agent_interaction_t *request = &model->interactions[i];
+        init_interaction(request, (char)('1' + i), "shared-project");
+        strcpy(request->session_id, model->sessions[i].session_id);
+        memset(request->detail, 'y', sizeof(request->detail) - 1);
+        request->expires_ms = 25000;
+    }
+    interaction_capture_t capture = {.accept = true};
+    lv_obj_t *screen = lv_screen_active();
+    agent_ui_set_interaction_callback(ui, capture_interaction, &capture);
+    agent_ui_update(ui, 100, false);
+    lv_refr_now(NULL);
+    lv_mem_monitor_t before, after;
+    lv_mem_monitor(&before);
+    for (unsigned round = 1; round <= 4; ++round) {
+        agent_ui_update(ui, round * 1000, false);
+        click(platform, 80, 115);
+        CHECK(has_label(screen, "本轮 1234 次") && has_label(screen, "#1230   Read"));
+        CHECK(has_label(screen, "成功  ·  1m 42s") && has_label(screen, "失败  ·  24h 00m"));
+        click_label(platform, screen, "改动文件 5");
+        CHECK(has_label(screen, "本轮最近 5 个文件") && has_label(screen, "sample.c"));
+        click_label(platform, screen, "关闭");
+        click_label(platform, screen, "审批");
+        CHECK(has_label(screen, "工具审批") && has_label(screen, model->interactions[0].detail));
+        click_label(platform, screen, "返回");
+        CHECK(has_label(screen, "待处理"));
+        click_label(platform, screen, "返回");
+        CHECK(has_label(screen, "待处理 8") && !capture.calls);
+    }
+    lv_refr_now(NULL);
+    lv_mem_monitor(&after);
+    CHECK(after.free_size + 2048 >= before.free_size);
+    agent_ui_set_interaction_callback(ui, NULL, NULL);
+}
+
+static void idle_preferences(agent_platform_t *platform, agent_model_t *model)
+{
+    lv_obj_t *screen = lv_screen_active();
+    memset(model, 0, sizeof(*model));
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    CHECK(ui && agent_ui_idle_seconds(ui) == 60);
+    agent_ui_set_idle_seconds(ui, 42);
+    CHECK(agent_ui_idle_seconds(ui) == 60);
+    click(platform, 450, 19);
+    click_label(platform, screen, "5 分钟");
+    CHECK(agent_ui_idle_seconds(ui) == 300);
+    click_label(platform, screen, "返回");
+    agent_ui_update(ui, 0, false);
+    agent_ui_update(ui, 299999, false);
+    CHECK(!agent_ui_clock_visible(ui));
+    agent_ui_update(ui, 300000, false);
+    CHECK(agent_ui_clock_visible(ui));
+    click(platform, 200, 140);
+    click(platform, 450, 19);
+    click_label(platform, screen, "30 秒");
+    CHECK(agent_ui_idle_seconds(ui) == 30);
+    agent_ui_update(ui, 0, false);
+    agent_ui_update(ui, 60000, false);
+    CHECK(!agent_ui_clock_visible(ui));
+    click_label(platform, screen, "返回");
+    agent_ui_update(ui, 60000, false);
+    agent_ui_update(ui, 89999, false);
+    CHECK(!agent_ui_clock_visible(ui));
+    agent_ui_update(ui, 90000, false);
+    CHECK(agent_ui_clock_visible(ui));
+    model->interaction_count = 1;
+    agent_ui_update(ui, 90001, false);
+    CHECK(!agent_ui_clock_visible(ui));
+    model->interaction_count = 0;
+    click(platform, 450, 19);
+    click_label(platform, screen, "手动");
+    click_label(platform, screen, "返回");
+    agent_ui_update(ui, 100000, false);
+    agent_ui_update(ui, 900000, false);
+    CHECK(!agent_ui_clock_visible(ui) && agent_ui_idle_seconds(ui) == 0);
+    agent_ui_enter_clock(ui);
+    swipe(platform, 340, 236, 110, 236);
+    CHECK(agent_ui_clock_visible(ui));
+    click_label(platform, screen, "今日 Token");
+    CHECK(agent_ui_token_history_visible(ui));
+    click_label(platform, screen, "返回");
+    CHECK(agent_ui_clock_visible(ui));
+    click(platform, 200, 130);
+    CHECK(!agent_ui_clock_visible(ui));
+    agent_ui_set_idle_seconds(ui, 30);
+    agent_session_transition(&model->sessions[0], AGENT_ERROR, "Failed", "details", 900000);
+    agent_ui_update(ui, 900000, false);
+    agent_ui_update(ui, 929999, false);
+    click_label(platform, screen, "出错 1");
+    agent_ui_update(ui, 930000, false);
+    CHECK(!agent_ui_clock_visible(ui));
+    click(platform, 80, 115);
+    agent_ui_update(ui, 960000, false);
+    CHECK(agent_ui_details_visible(ui) && !agent_ui_clock_visible(ui));
+    click_label(platform, screen, "关闭");
+    agent_ui_update(ui, 960001, false);
+    agent_ui_update(ui, 990001, false);
+    CHECK(agent_ui_clock_visible(ui));
+    click_label(platform, screen, "今日 Token");
+    agent_session_transition(&model->sessions[0], AGENT_WORKING, "", "", 990002);
+    agent_ui_update(ui, 990002, false);
+    CHECK(agent_ui_token_history_visible(ui));
+    click_label(platform, screen, "返回");
+    CHECK(!agent_ui_clock_visible(ui) && !agent_ui_settings_visible(ui));
     agent_ui_destroy(ui);
 }
 
@@ -646,7 +1317,7 @@ static void token_history_settings(agent_platform_t *platform, agent_ui_t *ui, a
 
     history->model_count = AGENT_TOKEN_HISTORY_MODELS;
     for (size_t i = 3; i < history->model_count; ++i)
-        snprintf(history->models[i], sizeof(history->models[i]), "model-%u", (unsigned)i);
+        snprintf(history->models[i], sizeof(history->models[i]), "model-%02u", (unsigned)i);
     agent_ui_update(ui, 4, false);
     click_label(platform, screen, "全部模型");
     lv_obj_t *option_name = find_label(screen, "gpt-5.5");
@@ -677,6 +1348,46 @@ static void token_history_settings(agent_platform_t *platform, agent_ui_t *ui, a
     click_label(platform, screen, "全部模型");
     click_label(platform, screen, "全部模型");
     CHECK(find_label(screen, "model-update") == option_name);
+    click_label(platform, screen, "全部模型");
+
+    /* Rows are recycled. Visit the last page and verify the tapped model,
+     * restoring its position after closing, and then shrinking the list. */
+    click_label(platform, screen, "全部模型");
+    CHECK(lv_obj_get_child_count(list) <= 8);
+    lv_obj_update_layout(list);
+    /* First and last pages each show four complete rows without a sliver of the next label. */
+    CHECK(lv_obj_get_scroll_y(list) == 0);
+    int32_t height = lv_obj_get_content_height(list);
+    lv_obj_scroll_to_y(list, 10000, LV_ANIM_OFF);
+    lv_obj_update_layout(list);
+    CHECK(lv_obj_get_scroll_y(list) > height * 5 && lv_obj_get_scroll_bottom(list) == 0);
+    CHECK(has_label(screen, "model-31") && !has_label(screen, "model-update"));
+    lv_area_t final_model = label_area(screen, "model-31");
+    CHECK(final_model.y1 > 200 && final_model.y2 < 257);
+    click_label(platform, screen, "model-31");
+    CHECK(has_label(screen, "model-31") && lv_obj_has_flag(list, LV_OBJ_FLAG_HIDDEN));
+    click_label(platform, screen, "model-31");
+    CHECK(!lv_obj_has_flag(list, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_scroll_bottom(list) == 0);
+    lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
+    lv_obj_update_layout(list);
+    CHECK(has_label(screen, "model-update") && !has_label(list, "model-31"));
+    click(platform, 200, 106);
+    CHECK(lv_obj_has_flag(list, LV_OBJ_FLAG_HIDDEN) && has_label(screen, "全部模型"));
+
+    /* The last model overtakes both others. Each displaced row must keep its own totals. */
+    history->model_count = 3;
+    strcpy(history->models[0], "model-a");
+    strcpy(history->models[1], "model-b");
+    strcpy(history->models[2], "model-c");
+    history->days[history->count - 1].tokens[0] = 30000;
+    history->days[history->count - 1].tokens[1] = 10000;
+    history->days[history->count - 1].tokens[2] = 60000;
+    agent_ui_update(ui, 7, false);
+    click_label(platform, screen, "全部模型");
+    lv_area_t first = check_usage_option(screen, "model-c", "60k", "60%");
+    lv_area_t middle = check_usage_option(screen, "model-a", "30k", "30%");
+    lv_area_t last = check_usage_option(screen, "model-b", "10k", "10%");
+    CHECK(first.y2 < middle.y1 && middle.y2 < last.y1);
     click_label(platform, screen, "全部模型");
     click_label(platform, screen, "返回");
     CHECK(agent_ui_settings_visible(ui) && !agent_ui_token_history_visible(ui) && has_label(screen, "主题"));
@@ -715,13 +1426,13 @@ static void model_behavior(void)
     CHECK(!agent_utf8_valid("\xc0\xaf"));
 }
 
-static agent_model_t source_behavior(void)
+static void source_behavior(void)
 {
-    agent_model_t model;
+    static agent_model_t model, original;
     char error[512];
     CHECK(demo_source_load(&model, AGENT_DEFAULT_FIXTURE, 1000, error, sizeof(error)));
     CHECK(model.sessions[0].state == AGENT_WORKING && model.sessions[1].state == AGENT_WAITING && model.sessions[2].state == AGENT_DONE);
-    agent_model_t original = model;
+    original = model;
     demo_source_t source;
     demo_source_init(&source, &model, 1000);
     demo_source_tick(&source, &model, 50000);
@@ -748,7 +1459,6 @@ static agent_model_t source_behavior(void)
     CHECK(!demo_source_load(&model, "invalid-fixture.json", 0, error, sizeof(error)));
     CHECK(!memcmp(&model, &original, sizeof(model)));
     remove("invalid-fixture.json");
-    return original;
 }
 
 static void session_paging(agent_platform_t *platform, agent_ui_t *ui, agent_model_t *model)
@@ -1059,11 +1769,13 @@ int main(void)
     pixel_animations();
     clock_animations();
     model_behavior();
-    (void)source_behavior();
+    source_behavior();
     lv_init();
+    lv_log_register_print_cb(fail_on_display_error);
     agent_platform_t *platform = agent_platform_create(true, 1);
     CHECK(platform);
-    agent_model_t model;
+    /* The 30-session model is too large for several stack copies on Windows. */
+    static agent_model_t model;
     char error[512];
     CHECK(demo_source_load(&model, AGENT_DEFAULT_FIXTURE, 0, error, sizeof(error)));
     demo_source_t source;
@@ -1233,8 +1945,16 @@ int main(void)
     lv_refr_now(NULL);
     lv_mem_monitor(&after);
     CHECK(after.free_size + 4096 >= before.free_size);
+    claude_capacity(platform, ui, &model);
     agent_ui_destroy(ui);
     clock_behavior(platform, &model);
+    dashboard_shortcuts(platform, &model);
+    idle_preferences(platform, &model);
+    claude_workflow(platform, &model);
+    review_journal(&model);
+    studio_workflow(platform, &model);
+    review_workflow(platform, &model);
+    daily_shortcuts(platform, &model);
     agent_platform_destroy(platform);
     lv_deinit();
     puts("PASS: clock display and idle timeout, elapsed time, recovery, independent sessions, paging, fixture validation, UTF-8, font maps, LVGL pointer interactions, theme settings, token history, modal scrolling, repeated UI updates");

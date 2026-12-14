@@ -1,8 +1,10 @@
 """One-shot Claude replies for the attached USB display."""
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 import hmac
+import math
 import os
 from pathlib import Path
 import re
@@ -114,11 +116,71 @@ def opaque_field(value, name):
     return item if isinstance(item, str) and OPAQUE_ID.fullmatch(item) else ""
 
 
+class ClaudeCompletions:
+    """Bounded cancellation history for status and signed hooks arriving out of order.
+
+    Call under the owning store's lock. Only opaque identities are retained.
+    Matching an input can cancel a stale prompt but can never authorize a reply.
+    """
+    def __init__(self):
+        self.prompts = deque(maxlen=64)
+        self.turns = deque(maxlen=64)
+        self.calls = deque(maxlen=256)
+
+    def finished(self, payload):
+        name = payload.get("hook_event_name")
+        turn = opaque_field(payload, "turn_id")
+        key = (payload.get("session_id"), turn)
+        use = opaque_field(payload, "tool_use_id")
+        argument = opaque_field(payload, "tool_input_id")
+        if turn and key in self.turns:
+            return True
+        if name in ("PostToolUse", "PostToolUseFailure", "PostToolBatch"):
+            return False
+        if use:
+            return (key, "use", use) in self.calls
+        return bool(name != "PreToolUse" and turn and argument and (key, "input", argument) in self.calls)
+
+    def observe(self, event):
+        name = event.get("hook_event_name")
+        turn = opaque_field(event, "turn_id")
+        key = (event.get("session_id"), turn)
+        if name == "UserPromptSubmit" and turn:
+            previous = next((item for item in reversed(self.prompts) if item[0] == key[0]), None)
+            if previous and previous != key and previous not in self.turns:
+                self.turns.append(previous)
+            self.prompts.append(key)
+            return
+        if name in ("Stop", "StopFailure", "SessionEnd"):
+            if turn and key not in self.turns:
+                self.turns.append(key)
+            return
+        if name == "PreToolUse":
+            # Claude's PermissionRequest may lack a use ID. A new invocation
+            # can legitimately retry the same arguments in the same turn.
+            previous = (key, "input", opaque_field(event, "tool_input_id"))
+            if not self.finished(event) and previous in self.calls:
+                self.calls.remove(previous)
+            return
+        if name not in ("PostToolUse", "PostToolUseFailure", "PostToolBatch"):
+            return
+        for kind in ("use", "input"):
+            ids = (event.get(f"completed_tool_{kind}s") if name == "PostToolBatch"
+                   else [event.get(f"tool_{kind}_id")])
+            if not isinstance(ids, list) or (kind == "input" and not turn):
+                continue
+            for value in ids:
+                item = (key, kind, value)
+                if isinstance(value, str) and OPAQUE_ID.fullmatch(value) and item not in self.calls:
+                    self.calls.append(item)
+
+
 class DeskInteractions:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.changed = threading.Condition()
         self.pending = {}
+        self.completed = ClaudeCompletions()
 
     def wait(self, payload, available, peer_open):
         if not isinstance(payload, dict):
@@ -130,6 +192,11 @@ class DeskInteractions:
                    "kind": payload.get("kind")}
         if display["kind"] == "approval" and payload.get("tool") in APPROVAL_TOOLS:
             display.update(tool=payload["tool"], detail=display_text(payload.get("detail"), 1536))
+            if payload.get("preview"):
+                preview = display_text(payload["preview"], 512)
+                if preview not in display["detail"]:
+                    raise ValueError("unrelated approval preview")
+                display["preview"] = preview
         elif display["kind"] == "question":
             display["questions"] = questions_for_display(payload.get("questions"))
         else:
@@ -137,7 +204,7 @@ class DeskInteractions:
 
         tool_use = opaque_field(payload, "tool_use_id")
         with self.changed:
-            if not available() or len(self.pending) >= MAX_INTERACTIONS:
+            if not available() or len(self.pending) >= MAX_INTERACTIONS or self.completed.finished(payload):
                 return None
             if tool_use and any(item.display["session_id"] == sid and item.tool_use == tool_use
                                 for item in self.pending.values()):
@@ -163,7 +230,10 @@ class DeskInteractions:
     def display_entries(self):
         with self.changed:
             now = self.clock()
-            return [item.display for item in self.pending.values()
+            # Send a relative deadline over USB only. Repeated frames must not
+            # restart the hook's timeout, even before the board clock is set.
+            return [dict(item.display, remaining_ms=min(INTERACTION_TIMEOUT * 1000, math.ceil((item.deadline - now) * 1000)))
+                    for item in self.pending.values()
                     if item.reply is None and item.deadline > now and item.peer_open()]
 
     def resolve_device_line(self, line):
@@ -207,15 +277,35 @@ class DeskInteractions:
         if event.get("agent") != "claude":
             return
         name = event.get("hook_event_name")
-        if name not in ("PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd"):
+        if name in ("Stop", "StopFailure") and event.get("subagent") is True:
+            return
+        if name not in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Stop", "StopFailure",
+                        "SessionEnd", "UserPromptSubmit", "SessionStart"):
             return
         sid, turn = event.get("session_id"), opaque_field(event, "turn_id")
         tool_use, tool_input = opaque_field(event, "tool_use_id"), opaque_field(event, "tool_input_id")
         with self.changed:
+            self.completed.observe(event)
+            if name == "PreToolUse":
+                return
+            if name == "UserPromptSubmit":
+                # Status and interaction hooks can arrive in either order.
+                self.release([key for key, item in self.pending.items()
+                              if item.display["session_id"] == sid and turn and item.turn and item.turn != turn])
+                return
+            if name == "SessionStart" and event.get("source") not in ("clear", "resume", "startup"):
+                return
             matches = {key: item for key, item in self.pending.items()
                        if item.display["session_id"] == sid and item.reply is None
-                       and (not turn or not item.turn or item.turn == turn)}
-            if name in ("PostToolUse", "PostToolUseFailure"):
+                       and (name in ("SessionStart", "SessionEnd") or not turn or not item.turn or item.turn == turn)}
+            if name == "PostToolBatch":
+                completed = event.get("completed_tool_inputs")
+                uses = event.get("completed_tool_uses")
+                self.release([key for key, item in matches.items()
+                              if (item.tool_use and isinstance(uses, list) and item.tool_use in uses)
+                              or (not item.tool_use and item.tool_input and isinstance(completed, list)
+                                  and item.tool_input in completed)])
+            elif name in ("PostToolUse", "PostToolUseFailure"):
                 exact = [key for key, item in matches.items() if tool_use and item.tool_use == tool_use]
                 # Claude's PermissionRequest omits tool_use_id. A unique matching input
                 # can dismiss its card, but is never used to deliver or authorize a reply.

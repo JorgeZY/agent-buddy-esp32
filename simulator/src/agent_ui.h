@@ -1,15 +1,20 @@
 #ifndef AGENT_UI_H
 #define AGENT_UI_H
 #include "agent_theme.h"
+#include "desk_views.h"
 #include "lvgl.h"
 #include <time.h>
 
 typedef struct agent_ui agent_ui_t;
+#define AGENT_CLOCK_DEFAULT_SECONDS 60
+void agent_ui_set_idle_seconds(agent_ui_t *ui, unsigned seconds);
+unsigned agent_ui_idle_seconds(const agent_ui_t *ui);
 typedef bool (*agent_interaction_callback_t)(void *context, const char *id, const char *action,
                                              const uint8_t *masks, size_t count);
 agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model);
 void agent_ui_update(agent_ui_t *ui, uint64_t now_ms, bool playing);
 void agent_ui_set_interaction_callback(agent_ui_t *ui, agent_interaction_callback_t callback, void *context);
+desk_page_t agent_ui_page(const agent_ui_t *ui);
 void agent_ui_enter_clock(agent_ui_t *ui);
 bool agent_ui_clock_visible(const agent_ui_t *ui);
 void agent_ui_set_clock_time(agent_ui_t *ui, const struct tm *local_time);

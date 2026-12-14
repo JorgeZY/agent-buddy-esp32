@@ -16,6 +16,10 @@ bool agent_source_load_file(agent_model_t *model, const char *path, uint64_t now
                             bool live, uint64_t *generated_at_ms, char *error, size_t capacity);
 bool agent_source_parse_json(agent_model_t *model, const char *json_text, uint64_t now_ms,
                              bool live, uint64_t *generated_at_ms, char *error, size_t capacity);
+/* Reuse private USB staging storage. Never display or accept a failed frame.
+ * Slots outside session_count and interaction_count are not initialized. */
+bool agent_source_parse_live_frame(agent_model_t *scratch, const char *json_text, uint64_t now_ms,
+                                   uint64_t *generated_at_ms, char *error, size_t capacity);
 void demo_source_init(demo_source_t *source, const agent_model_t *model, uint64_t now_ms);
 void demo_source_play(demo_source_t *source, bool playing, uint64_t now_ms);
 void demo_source_tick(demo_source_t *source, agent_model_t *model, uint64_t now_ms);

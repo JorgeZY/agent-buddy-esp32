@@ -31,8 +31,8 @@ def characters():
 
 def header_characters():
     glyphs = {c for c in FILTER_LABELS.read_text(encoding="utf-8") if ord(c) >= 128}
-    status = "会话已连接已断线待处理提交中请求已结束发送失败请回到电脑"
-    return sorted(glyphs | set(status + " 0123456789/<>"), key=ord)
+    status = "会话已连接已断线待处理提交中请求已结束发送失败请回到电脑运行待确认出错小队"
+    return sorted(glyphs | set(status + " C0123456789/<>"), key=ord)
 
 
 def generate_font(converter, font, size, chars):

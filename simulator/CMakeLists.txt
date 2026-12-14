@@ -7,6 +7,11 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(AGENT_SIM_SDL "Build the SDL2 desktop backend" ON)
 option(AGENT_SIM_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
+option(AGENT_SIM_DEVICE_LIMITS "Build with the JC4827W543C LVGL pool size and color depth" OFF)
+if(AGENT_SIM_DEVICE_LIMITS)
+  add_compile_definitions(LV_MEM_SIZE=327680 LV_COLOR_DEPTH=16)
+endif()
+
 include(FetchContent)
 # cJSON 1.7.19 declares a CMake 3.0 policy baseline, removed by CMake 4.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
@@ -34,7 +39,7 @@ add_library(agent_model STATIC src/agent_model.c src/demo_source.c src/live_sour
 target_include_directories(agent_model PUBLIC src)
 target_include_directories(agent_model PRIVATE "${cjson_SOURCE_DIR}")
 target_link_libraries(agent_model PRIVATE cjson)
-add_library(agent_ui STATIC src/agent_ui.c src/agent_theme.c src/pixel_animation.c
+add_library(agent_ui STATIC src/agent_ui.c src/desk_review.c src/desk_views.c src/agent_theme.c src/pixel_animation.c
   fonts/agent_font_12.c fonts/agent_font_16.c fonts/agent_font_24.c fonts/agent_session_cjk_16.c fonts/agent_pixel.c)
 target_include_directories(agent_ui PUBLIC src)
 target_link_libraries(agent_ui PUBLIC agent_model lvgl::lvgl)
@@ -68,6 +73,9 @@ if(BUILD_TESTING)
     AGENT_DEFAULT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/codex-demo.json"
     AGENT_FONT_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/fonts/corpus.txt")
   add_test(NAME simulator-behavior COMMAND simulator-tests)
+  add_executable(panel-tests tests/test_panel.c)
+  target_link_libraries(panel-tests PRIVATE agent_ui)
+  add_test(NAME panel-partial-redraw COMMAND panel-tests)
   add_executable(source-tests tests/test_sources.c)
   target_link_libraries(source-tests PRIVATE agent_model)
   target_compile_definitions(source-tests PRIVATE AGENT_MIXED_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/multi-agent-demo.json")
@@ -76,7 +84,7 @@ if(BUILD_TESTING)
     --headless --state working --snapshot "${CMAKE_CURRENT_BINARY_DIR}/working.ppm")
 endif()
 
-foreach(target agent_model agent_ui agent-buddy-sim simulator-tests source-tests)
+foreach(target agent_model agent_ui agent-buddy-sim simulator-tests source-tests panel-tests)
   if(TARGET ${target})
     if(MSVC)
       target_compile_options(${target} PRIVATE /W4 /utf-8)
@@ -86,7 +94,7 @@ foreach(target agent_model agent_ui agent-buddy-sim simulator-tests source-tests
   endif()
 endforeach()
 if(AGENT_SIM_SANITIZE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(target lvgl cjson agent_model agent_ui agent-buddy-sim simulator-tests source-tests)
+  foreach(target lvgl cjson agent_model agent_ui agent-buddy-sim simulator-tests source-tests panel-tests)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
       target_link_options(${target} PUBLIC -fsanitize=address,undefined)

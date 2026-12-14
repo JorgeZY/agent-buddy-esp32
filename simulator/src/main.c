@@ -146,7 +146,8 @@ int main(int argc, char **argv)
     if (fixed_animation && (!headless || !snapshot || duration || live_path)) {
         fprintf(stderr, "--animation-frame requires a single headless demo snapshot\n"); return 2;
     }
-    application_t app = {0};
+    /* The session and interaction buffers live for the entire process. */
+    static application_t app;
     char error[512];
     tick_origin = agent_platform_now_ms();
     app.live_path = live_path;
@@ -173,6 +174,8 @@ int main(int argc, char **argv)
     if (!app.ui) { agent_platform_destroy(platform); lv_deinit(); return 1; }
     if (!override_theme) theme = agent_platform_load_theme(platform);
     agent_ui_set_theme(app.ui, theme);
+    agent_ui_set_idle_seconds(app.ui, agent_platform_load_idle_seconds(platform, AGENT_CLOCK_DEFAULT_SECONDS));
+    unsigned idle_seconds = agent_ui_idle_seconds(app.ui);
     agent_ui_details(app.ui, details);
     agent_ui_settings(app.ui, settings);
     printf("LVGL %d.%d.%d | %dx%d | %s | Codex + Claude | JC4827W543C target\n", LVGL_VERSION_MAJOR,
@@ -187,6 +190,11 @@ int main(int argc, char **argv)
             theme = agent_ui_get_theme(app.ui);
             if (!agent_platform_save_theme(platform, theme))
                 fputs("Unable to save the theme preference.\n", stderr);
+        }
+        if (!headless && agent_ui_idle_seconds(app.ui) != idle_seconds) {
+            idle_seconds = agent_ui_idle_seconds(app.ui);
+            if (!agent_platform_save_idle_seconds(platform, idle_seconds))
+                fputs("Unable to save the idle clock preference.\n", stderr);
         }
         if (!running) break;
         uint64_t now = agent_platform_now_ms();

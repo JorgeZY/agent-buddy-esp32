@@ -1,6 +1,6 @@
 """Aggregate local agent activity using timestamps, counters, model IDs and opaque identifiers."""
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import datetime, timedelta
 import json
 import os
@@ -90,6 +90,9 @@ class DailyCompletions:
         self.path = path
         self.records = {agent: {} for agent in PROVIDERS}
         self.tokens = {}
+        # Only in-flight/recent fragments need component-wise maxima. The
+        # durable ledger and model history contain a single aggregate per id.
+        self._partial = OrderedDict()
         self.token_totals = {}
         self.tokens_pruned_before = None
         self.dirty = False
@@ -118,6 +121,9 @@ class DailyCompletions:
                 if (type(stamp) is int and isinstance(parts, list) and len(parts) in (1, 4)
                         and all(valid_token_count(part) for part in parts)):
                     try:
+                        if len(parts) == 4:  # Migrate the old component ledger to totals.
+                            self.dirty = True
+                            parts = [min(sum(parts), MAX_TOKEN_COUNT)]
                         self._adjust_token_total(stamp, parts, model, 1)
                     except (ValueError, OverflowError, OSError):
                         continue
@@ -145,13 +151,21 @@ class DailyCompletions:
     def add_token_usage(self, key, epoch_ms, parts, model, now_ms):
         if not token_retention_start(now_ms) <= epoch_ms <= now_ms + 5000:
             return
+        if len(parts) == 4:
+            # Replaying an old log can deliver an output-only update. Keep
+            # the stored total as a floor until all components have arrived.
+            prior = self._partial.get(key, (0, 0, 0, 0))
+            merged = tuple(max(old, new) for old, new in zip(prior, parts))
+            self._partial[key] = merged
+            self._partial.move_to_end(key)
+            if len(self._partial) > 512:
+                self._partial.popitem(last=False)
+            parts = (min(sum(merged), MAX_TOKEN_COUNT),)
         previous = self.tokens.get(key)
         if previous:
             old_stamp, old_parts, old_model = previous
             if len(old_parts) != len(parts):
                 return
-            # Updates of the same Claude response may contain only the output.
-            # Keep each cumulative field and attribute the request once.
             parts = tuple(max(old, new) for old, new in zip(old_parts, parts))
             epoch_ms = min(old_stamp, epoch_ms)
             # A replay can fill in a model absent from an older ledger entry.
@@ -211,6 +225,7 @@ class DailyCompletions:
                 stamp = record[0]
                 if stamp < retention_start:
                     del self.tokens[key]
+                    self._partial.pop(key, None)
                     self._adjust_token_total(*record, -1)
                     self.dirty = True
             self.tokens_pruned_before = retention_start
@@ -415,7 +430,8 @@ class CompletionTail:
                 self.offset = stream.tell()
 
 
-def follow_completions(codex_root, claude_root, publish, ready, stopped, *, observe_usage=None, codex_archive=None):
+def follow_completions(codex_root, claude_root, publish, ready, stopped, *,
+                       observe_usage=None, codex_archive=None):
     sources = [("codex", codex_root, "**/rollout-*.jsonl", True),
                ("claude", claude_root, "*/*.jsonl", True)]
     if observe_usage is not None:
@@ -451,10 +467,9 @@ def follow_completions(codex_root, claude_root, publish, ready, stopped, *, obse
                     tail = tails.get(path)
                     if tail is None:
                         tail = tails[path] = CompletionTail(agent, session_id)
-                    elif tail.file_id == (stat.st_dev, stat.st_ino) and tail.offset == stat.st_size:
-                        continue
-                    publish(tail.poll(path, start_ms, stopped, observe_usage=observe_usage, usage_start_ms=earliest_ms,
-                                      count_completion=count_completion))
+                    if tail.file_id != (stat.st_dev, stat.st_ino) or tail.offset != stat.st_size:
+                        publish(tail.poll(path, start_ms, stopped, observe_usage=observe_usage, usage_start_ms=earliest_ms,
+                                          count_completion=count_completion))
                 except OSError:
                     continue
         if initial:

@@ -599,12 +599,12 @@ static void panda(const pixel_canvas_t *out, agent_kind_t provider, agent_state_
     }
 }
 
-void agent_pixel_render_themed(uint32_t *pixels, agent_kind_t provider,
-                               agent_state_t state, uint64_t frame, agent_theme_id_t theme_id)
+static void render_actor(uint32_t *pixels, agent_kind_t provider, agent_state_t state,
+                         uint64_t frame, agent_theme_id_t theme_id, int scale)
 {
     if (!pixels) return;
-    memset(pixels, 0, AGENT_PIXEL_WIDTH * AGENT_PIXEL_HEIGHT * sizeof(*pixels));
-    const pixel_canvas_t out = {pixels, AGENT_PIXEL_WIDTH, AGENT_PIXEL_HEIGHT, 3, 0, 0};
+    const pixel_canvas_t out = {pixels, AGENT_PIXEL_COLUMNS * scale, AGENT_PIXEL_ROWS * scale, scale, 0, 0};
+    memset(pixels, 0, (size_t)out.width * out.height * sizeof(*pixels));
     if ((unsigned)state >= AGENT_STATE_COUNT) state = AGENT_OFFLINE;
     if (state == AGENT_OFFLINE) frame = 0;
     if (theme_id == AGENT_THEME_PANDA)
@@ -613,6 +613,18 @@ void agent_pixel_render_themed(uint32_t *pixels, agent_kind_t provider,
         cat(&out, provider, state, frame, theme_id);
     else if (provider == AGENT_CLAUDE) claude(&out, state, frame);
     else robot(&out, state, frame);
+}
+
+void agent_pixel_render_grid(uint32_t *pixels, agent_kind_t provider,
+                             agent_state_t state, uint64_t frame, agent_theme_id_t theme_id)
+{
+    render_actor(pixels, provider, state, frame, theme_id, 1);
+}
+
+void agent_pixel_render_themed(uint32_t *pixels, agent_kind_t provider,
+                               agent_state_t state, uint64_t frame, agent_theme_id_t theme_id)
+{
+    render_actor(pixels, provider, state, frame, theme_id, AGENT_PIXEL_SCALE);
 }
 
 void agent_pixel_render(uint32_t *pixels, agent_kind_t provider,

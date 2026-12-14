@@ -4,6 +4,8 @@
 The optional USB connection uses an explicitly selected serial port.
 """
 import argparse
+from collections import OrderedDict, deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -14,6 +16,7 @@ import re
 import secrets
 import select
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -25,14 +28,17 @@ from claude_names import ClaudeSessionNames
 from codex_desk import CodexSessionNames, codex_sessions_dir, follow_recent
 from desk_daily import DailyCompletions, follow_completions
 from desk_detail import display_preview
+from desk_studio import ClaudeStudio, WORKER_EVENTS, WORKER_LIMIT, percentage
 from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, accepts_event, limited
-from desk_interaction import (APPROVAL_TOOLS, INTERACTION_BODY_BYTES, MAC, REQUEST_ID, DeskInteractions,
-                              clear_interaction_key, interaction_mac, publish_interaction_key)
+from desk_interaction import (APPROVAL_TOOLS, INTERACTION_BODY_BYTES, MAC, REQUEST_ID, ClaudeCompletions, DeskInteractions,
+                              clear_interaction_key, interaction_mac, opaque_field, publish_interaction_key)
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_SNAPSHOT = HERE / "state" / "desk-live.json"
 CARD_COUNT = 3
 MAX_SESSIONS = 30
+RECENT_TOOL_LIMIT = 5
+PAST_PREVIEW_BYTES = 512
 USB_LINE_BYTES = 128 * 1024
 USB_CHUNK_BYTES = 2048
 USB_CHUNK_PAUSE = .004
@@ -44,6 +50,144 @@ OPAQUE_ID = re.compile(r"[a-f0-9]{24}")
 TOOL_ACTIONS = {"Bash": "运行命令", "PowerShell": "运行命令", "Read": "阅读文件",
                 "Edit": "修改文件", "Write": "编写文件", "Grep": "搜索代码",
                 "Glob": "搜索文件", "WebFetch": "读取网页", "WebSearch": "搜索资料"}
+
+
+FILE_WRITES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+FILE_PREVIEW_BYTES = 255
+RECENT_USE_LIMIT = 128
+
+
+@dataclass
+class ToolCall:
+    name: str
+    preview: str
+    use_id: str
+    outcome: dict | None = None
+
+
+class ToolTrail:
+    """One Claude turn. A permission decision or a batch is not an execution result."""
+    def __init__(self):
+        self.calls = deque(maxlen=RECENT_TOOL_LIMIT)
+        self.changes = deque(maxlen=RECENT_TOOL_LIMIT)
+        self.recent = OrderedDict()
+        self.count = 0
+
+    def start(self, event, tool, preview):
+        use = opaque_field(event, "tool_use_id")
+        if use and use in self.recent:
+            return False
+        call = ToolCall(tool, preview, use)
+        self.calls.appendleft(call)
+        self.count += 1
+        if use:
+            # Remember IDs beyond the five visible rows. A slow edit may finish later.
+            # Retain only file previews, never old shell arguments, outside the trail.
+            self.recent[use] = call if tool in FILE_WRITES and preview else None
+            if len(self.recent) > RECENT_USE_LIMIT:
+                self.recent.popitem(last=False)
+        return True
+
+    def finish(self, event, tool):
+        use = opaque_field(event, "tool_use_id")
+        if not use:
+            return
+        call = self.recent.get(use) or next((c for c in self.calls if c.use_id == use), None)
+        if not call or call.outcome or call.name != tool:
+            return
+        success = event["hook_event_name"] == "PostToolUse"
+        call.outcome = {"status": "ok" if success else "failed"}
+        duration = event.get("duration_ms")
+        if type(duration) is int and 0 <= duration <= 86400000:
+            call.outcome["duration_ms"] = duration
+        if use in self.recent:
+            self.recent[use] = None
+        if not success or tool not in FILE_WRITES or not call.preview or "\n" in call.preview:
+            return
+        path = call.preview
+        if path in self.changes:
+            self.changes.remove(path)
+        self.changes.appendleft(path)
+
+    def display(self, record, approval_tool):
+        if not self.calls:
+            return
+        latest = self.calls[0]
+        record["tool_count"] = self.count
+        if self.changes:
+            # Preserve the file name for long paths, including a valid UTF-8 boundary.
+            paths = []
+            for path in self.changes:
+                raw = path.encode("utf-8")
+                if len(raw) > FILE_PREVIEW_BYTES:
+                    path = "..." + raw[3 - FILE_PREVIEW_BYTES:].decode("utf-8", "ignore")
+                paths.append(path)
+            record["changed_files"] = paths
+        # A permission prompt may have overridden the preview. Never use another
+        # invocation's name or outcome for a pending request.
+        if approval_tool and (approval_tool != latest.name or latest.outcome):
+            return
+        if record["detail"] != (latest.preview or "Tool: " + latest.name):
+            return
+        record["last_tool"] = latest.name
+        if latest.outcome:
+            record["last_outcome"] = dict(latest.outcome)
+        if len(self.calls) > 1:
+            older = []
+            for call in list(self.calls)[1:]:
+                item = {"name": call.name, "preview": past_preview(call.preview)}
+                if call.outcome:
+                    item["outcome"] = dict(call.outcome)
+                older.append(item)
+            record["previous_tools"] = older
+
+
+def past_preview(preview):
+    data = preview.encode("utf-8")
+    if len(data) <= PAST_PREVIEW_BYTES:
+        return preview
+    return data[:PAST_PREVIEW_BYTES - 3].decode("utf-8", "ignore").rstrip() + "..."
+
+
+def limit_tool_history(snapshot, maximum):
+    """Keep the display frame within budget without modifying shared records."""
+    size = len(usb_json(snapshot)) + 1
+    if size <= maximum:
+        return snapshot
+    records = [dict(record) for record in snapshot["sessions"] + snapshot.get("overflow_sessions", [])]
+    result = dict(snapshot, sessions=records[:CARD_COUNT])
+    if len(records) > CARD_COUNT:
+        result["overflow_sessions"] = records[CARD_COUNT:]
+    # Shed older optional rows first. Preserve approvals and the current tool.
+    for depth in range(max(RECENT_TOOL_LIMIT, WORKER_LIMIT) - 1, -1, -1):
+        for field in ("changed_files", "previous_tools", "workers"):
+            for record in reversed(records):
+                rows = record.get(field)
+                if not rows or len(rows) <= depth:
+                    continue
+                before = len(usb_json({field: rows}))
+                if depth:
+                    record[field] = rows[:depth]
+                    size -= before - len(usb_json({field: record[field]}))
+                else:
+                    del record[field]
+                    size -= before - 1
+                if size <= maximum:
+                    return result
+    # The live source caches the last complete chart. Full approval details are
+    # separately signed and must never be shortened to make room for a chart.
+    if "token_history" in result:
+        size -= len(usb_json({"token_history": result.pop("token_history")})) - 1
+    if size > maximum:
+        for record in reversed(records):
+            full = record.get("detail", "")
+            shorter = past_preview(full)
+            if full != shorter:
+                record["detail"] = shorter
+                size -= len(usb_json(full)) - len(usb_json(shorter))
+                if size <= maximum:
+                    break
+    return result
 
 
 def write_atomic(path, value):
@@ -85,9 +229,29 @@ class DeskStore:
         self.lock = threading.RLock()
         self.slots = [None] * CARD_COUNT
         self.session_names = {}
+        self.claude_completions = ClaudeCompletions()
         self.daily = DailyCompletions(daily_path)
         self.history_ready = history_ready
         self.completion_storage_failed = False
+        self.early_context = {}
+
+    def observe_context(self, sample):
+        if not isinstance(sample, dict):
+            raise ValueError("object required")
+        sid = sample.get("session_id")
+        if not isinstance(sid, str) or not re.fullmatch(r"claude-[a-f0-9]{24}", sid):
+            raise ValueError("sanitized Claude session required")
+        used = percentage(sample.get("used_percentage"))
+        with self.lock:
+            for slot in self.slots:
+                if slot and slot["session_id"] == sid and slot["connected"]:
+                    slot["studio"].sample(used)
+                    return
+            # A status-line redraw can precede SessionStart. It must never
+            # create a session, evict a real terminal or refresh its heartbeat.
+            if len(self.early_context) >= MAX_SESSIONS:
+                self.early_context.pop(next(iter(self.early_context)))
+            self.early_context[sid] = (self.clock(), used)
 
     def handle(self, event):
         if not isinstance(event, dict):
@@ -95,6 +259,8 @@ class DeskStore:
         agent, sid, name = event.get("agent"), event.get("session_id"), event.get("hook_event_name")
         if not accepts_event(agent, name):
             raise ValueError("unsupported event")
+        if agent == "claude" and name in ("Stop", "StopFailure") and event.get("subagent") is True:
+            return
         if not isinstance(sid, str) or not re.fullmatch(r"(?:claude|codex)-[a-f0-9]{24}", sid) or not sid.startswith(agent + "-"):
             raise ValueError("sanitized session identifier required")
         # Read only the normalized preview and run the display filter at both boundaries.
@@ -108,14 +274,25 @@ class DeskStore:
         permission_notice = agent == "claude" and notification == "permission_prompt"
         completion_only = name == "PostToolBatch" or (native_codex and name != "PermissionRequest")
         with self.lock:
+            now = self.clock()
+            index = next((i for i, s in enumerate(self.slots) if s and s["session_id"] == sid), None)
+            if agent == "claude":
+                if name in WORKER_EVENTS or "worker_id" in event:
+                    if index is not None:
+                        parent = self.slots[index]
+                        if parent["connected"] and parent["studio"].worker(event, tool, preview, now):
+                            parent["seen"] = now
+                    return
+                if name in TOOL_EVENTS or name == "PostToolBatch":
+                    if self.claude_completions.finished(event):
+                        return
+                self.claude_completions.observe(event)
             if name == "Stop":
                 epoch = time.time_ns() // 1000000
-                if agent == "claude" and event.get("subagent") is not True:
+                if agent == "claude":
                     self.daily.add(agent, sid, event.get("turn_id"), epoch, epoch)
                 elif agent == "codex" and not native_codex:
                     self.daily.add(agent, sid, event.get("turn_id"), event.get("completed_at_ms"), epoch, logged=True)
-            now = self.clock()
-            index = next((i for i, s in enumerate(self.slots) if s and s["session_id"] == sid), None)
             if index is None:
                 # Ignore late termination and non-state notifications for unseen
                 # sessions rather than evicting a visible active session.
@@ -136,11 +313,34 @@ class DeskStore:
                     self.slots.append(None)
                 self.slots[index] = {**empty_slot(index), "agent": agent, "session_id": sid,
                                      "elapsed": None, "anchor": now, "seen": now, "tool_name": "",
+                                     "trail": ToolTrail(), "studio": ClaudeStudio(),
                                      "approval_turn": "", "approvals": {}}
             s = self.slots[index]
+            if name == "Stop" and not native_codex:
+                completed = event.get("completed_at_ms") if agent == "codex" else epoch
+                if type(completed) is int and 0 < completed <= epoch + 5000:
+                    s["last_completed_ms"] = max(completed, s.get("last_completed_ms", 0))
+            if agent == "claude":
+                if name == "SessionStart" and event.get("source") != "compact":
+                    s["studio"] = ClaudeStudio()
+                early = self.early_context.pop(sid, None)
+                if early and now - early[0] <= 10:
+                    s["studio"].sample(early[1])
+                s["studio"].observe(event, now)
             if completion_only and not s["approvals"]:
-                return
+                # A terminal denial may have no PostToolUse. A batch can also
+                # beat the asynchronous permission status hook to the bridge.
+                uses = event.get("completed_tool_uses")
+                calls = s["trail"].calls
+                if (agent != "claude" or s["state"] != "working" or not calls or not calls[0].use_id
+                        or not isinstance(uses, list) or calls[0].use_id not in uses):
+                    return
             self._freeze(s, now)
+            if agent == "claude":
+                if name == "PreToolUse" and not s["trail"].start(event, tool, preview):
+                    return
+                if name in ("PostToolUse", "PostToolUseFailure"):
+                    s["trail"].finish(event, tool)
             if not self._apply_approval_event(s, event, name, tool, preview, native_codex, notification):
                 s["seen"] = now
                 return
@@ -150,10 +350,10 @@ class DeskStore:
                     state, action = "idle", "等待输入"
                     s["elapsed"] = None
                     if event.get("source") != "compact":
-                        s.update(detail="", tool_name="")
+                        s.update(detail="", tool_name="", trail=ToolTrail())
             elif name == "UserPromptSubmit":
                 s["elapsed"] = 0.0
-                s.update(detail="", tool_name="")
+                s.update(detail="", tool_name="", trail=ToolTrail())
                 state, action = "thinking", "分析任务"
             elif name == "PreToolUse":
                 if tool == "AskUserQuestion":
@@ -181,10 +381,14 @@ class DeskStore:
                 state, action = "offline", "会话已结束"
             elif name == CODEX_STALE_EVENT:
                 state, action = "offline", "实时状态未知"
-            if preview:
+            if preview or (agent == "claude" and name == "PreToolUse"):
                 s["detail"] = preview
             if name in TOOL_EVENTS and tool != "Tool":
                 s["tool_name"] = tool
+            if s["trail"].calls and name in ("PostToolUse", "PostToolUseFailure", "PostToolBatch"):
+                # A parallel tool can finish after the latest invocation.
+                latest = s["trail"].calls[0]
+                s["tool_name"], s["detail"] = latest.name, latest.preview
             s.update(project=project, state=state, action=action,
                      connected=state != "offline", demo=False, seen=now, anchor=now)
 
@@ -195,9 +399,12 @@ class DeskStore:
             turn = ""
         pending = s["approvals"]
         claude = s["agent"] == "claude"
+        question = claude and tool == "AskUserQuestion"
         identifier = event.get("tool_input_id") if claude else None
+        if question and event.get("tool_use_id"):
+            identifier = event["tool_use_id"]
         key = (tool, identifier if isinstance(identifier, str) and OPAQUE_ID.fullmatch(identifier) else preview)
-        if name == "PermissionRequest":
+        if name == "PermissionRequest" or (question and name == "PreToolUse"):
             if turn and s["approval_turn"] and turn != s["approval_turn"]:
                 pending.clear()
             pending.pop(("Tool", ""), None)
@@ -226,8 +433,11 @@ class DeskStore:
             pending.clear()
         elif name == "PostToolBatch":
             completed = event.get("completed_tool_inputs")
+            uses = event.get("completed_tool_uses")
             if isinstance(completed, list):
                 identifiers = {value for value in completed if isinstance(value, str) and OPAQUE_ID.fullmatch(value)}
+                if isinstance(uses, list):
+                    identifiers.update(value for value in uses if isinstance(value, str) and OPAQUE_ID.fullmatch(value))
                 for pending_key in list(pending):
                     if pending_key[1] in identifiers or pending_key == ("Tool", ""):
                         pending.pop(pending_key)
@@ -251,6 +461,7 @@ class DeskStore:
         self._freeze(s, now)
         if s["state"] != "offline" and now - s["seen"] > self.event_timeout:
             s["approvals"].clear()
+            s["studio"] = ClaudeStudio()
             s.update(state="offline", connected=False, action="实时状态未知")
 
     def observe_completions(self, completions):
@@ -297,11 +508,18 @@ class DeskStore:
                 record = {key: s[key] for key in ("agent", "session_id", "project", "state", "action", "detail", "connected", "demo")}
                 if name := self.session_names.get(s["session_id"]):
                     record["session_name"] = name
+                if s["agent"] == "claude":
+                    s["studio"].display(record, now)
+                if s.get("last_completed_ms"):
+                    record["last_completed_ms"] = s["last_completed_ms"]
                 if s["approvals"]:
                     (tool, _), preview = next(reversed(s["approvals"].items()))
                     record["detail"] = preview or ("Tool: " + tool if tool != "Tool" else "")
+                    if s["agent"] == "claude":
+                        record["action"] = "请回到终端回答" if tool == "AskUserQuestion" else "请回到终端确认"
                 elif not record["detail"] and s["tool_name"]:
                     record["detail"] = "Tool: " + s["tool_name"]
+                s["trail"].display(record, tool if s["approvals"] else "")
                 record["elapsed_seconds"] = min(31536000, max(0, int(s["elapsed"]))) if s["elapsed"] is not None else None
                 records.append(record)
             daily = self.daily.snapshot(epoch_ms) if self.history_ready else None
@@ -316,7 +534,7 @@ class DeskStore:
             value["token_history"] = token_history
         if len(records) > CARD_COUNT:
             value["overflow_sessions"] = records[CARD_COUNT:]
-        return value
+        return limit_tool_history(value, USB_LINE_BYTES)
 
     def disconnect(self):
         with self.lock:
@@ -361,18 +579,21 @@ class DeskHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             self.reply(403); return
-        if self.path not in ("/hook", "/interaction"):
+        if self.path not in ("/hook", "/context", "/interaction"):
             self.reply(404); return
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            maximum = 4096 if self.path == "/hook" else INTERACTION_BODY_BYTES
+            maximum = INTERACTION_BODY_BYTES if self.path == "/interaction" else 4096
             if not 0 < n <= maximum or self.headers.get("Transfer-Encoding"):
                 raise ValueError("size")
             raw = self.rfile.read(n)
             if len(raw) != n:
                 raise ValueError("partial")
             device = self.server.device
-            if self.path == "/hook":
+            if self.path == "/context":
+                self.server.store.observe_context(json.loads(raw))
+                self.reply(204)
+            elif self.path == "/hook":
                 payload = json.loads(raw)
                 self.server.store.handle(payload)
                 if device:
@@ -441,6 +662,16 @@ def powershell_command(args):
     return "& " + " ".join(quoted)
 
 
+def context_command(args):
+    if os.name == "nt":
+        # System32/bash.exe can be the WSL launcher even without Git Bash.
+        git_bash = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
+        if not (shutil.which("git") or os.environ.get("CLAUDE_CODE_GIT_BASH_PATH") or git_bash.is_file()):
+            return powershell_command(args)
+        args = [arg.replace("\\", "/") for arg in args]
+    return shlex.join(args)
+
+
 def settings(port=47824):
     # Claude runs the executable with a separate argument list.
     executable, *args = hook_arguments("claude", port)
@@ -449,7 +680,8 @@ def settings(port=47824):
     interaction = {**handler, "args": [*args, "--interaction"], "timeout": 30}
     hooks["PermissionRequest"].append({"matcher": "|".join(APPROVAL_TOOLS), "hooks": [interaction.copy()]})
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [interaction.copy()]})
-    return {"hooks": hooks}
+    status = {"type": "command", "command": context_command([executable, *args, "--context"])}
+    return {"hooks": hooks, "statusLine": status}
 
 
 def codex_approval_settings(port=47824):
@@ -515,6 +747,20 @@ def merge_hook_groups(current, registration, source):
         raise ValueError(f"Invalid hooks file: {source}")
     hooks = current.setdefault("hooks", {})
     changed = False
+    # Only replace a line exactly matching our existing hook's companion.
+    # User status lines, even wrappers that call our command, stay untouched.
+    if "statusLine" in registration:
+        status = current.get("statusLine")
+        own = "statusLine" not in current
+        existing = hooks.get("SessionStart", [])
+        if isinstance(existing, list):
+            for group in existing:
+                if matches_registration(group, registration["hooks"]["SessionStart"][0]):
+                    args = registration_arguments(group["hooks"][0])
+                    own |= status == {"type": "command", "command": context_command([*args, "--context"])}
+        if own and status != registration["statusLine"]:
+            current["statusLine"] = registration["statusLine"]
+            changed = True
     for event, groups in registration["hooks"].items():
         existing = hooks.setdefault(event, [])
         if not isinstance(existing, list):
@@ -656,12 +902,14 @@ class DeskDevice:
                         snapshot["overflow_sessions"] = overflow[:available]
                     else:
                         snapshot.pop("overflow_sessions")
+            entries = self.interactions.display_entries() if supports_interactions else []
+            if entries:
+                snapshot = limit_tool_history(snapshot, USB_LINE_BYTES - len(usb_json(entries)) - len(b',"interactions":'))
             frame = usb_json(snapshot) + b"\n"
             if len(frame) > USB_LINE_BYTES:
                 print("Agent Desk USB snapshot exceeds the line buffer", file=sys.stderr, flush=True)
                 return
             if supports_interactions:
-                entries = self.interactions.display_entries()
                 section = b',"interactions":['
                 skipped = []
                 for item in entries:

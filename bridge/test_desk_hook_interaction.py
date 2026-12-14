@@ -39,8 +39,9 @@ class ClaudeInteractionTests(unittest.TestCase):
                 self.assertEqual(request["kind"], "approval")
                 self.assertEqual(request["project"], "agent-demo")
                 self.assertEqual(request["tool"], tool)
-                self.assertEqual(request["detail"], "CWD E:\\work\\agent-demo\n\nCheck the working tree\n\n"
-                                 "Timeout 4000 ms\n\ngit status\ngit diff")
+                self.assertEqual(request["detail"], "CWD E:\\work\\agent-demo\nCommand\ngit status\ngit diff\n"
+                                 "End\nTimeout 4000 ms\nDescription  Check the working tree")
+                self.assertEqual(request["preview"], "git status\ngit diff")
                 self.assertNotIn("private", json.dumps(request))
                 self.assertEqual(desk_hook.interaction_output(event, request, {"action": "allow"}),
                                  {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
@@ -62,6 +63,7 @@ class ClaudeInteractionTests(unittest.TestCase):
                 event = self.approval(tool, file_path=r"E:\work\agent-demo\fixture.txt", **arguments)
                 request = desk_hook.interaction_request(event)
                 self.assertIn(r"File E:\work\agent-demo\fixture.txt", request["detail"])
+                self.assertEqual(request["preview"], r"E:\work\agent-demo\fixture.txt")
                 self.assertTrue(request["detail"].endswith(expected))
 
     def test_unrepresentable_approvals_produce_no_stdout_or_request(self):

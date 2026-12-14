@@ -7,12 +7,15 @@ import argparse
 import hashlib
 import hmac
 import json
+import ntpath
+import posixpath
 import re
 import secrets
 import sys
 import unicodedata
 import urllib.request
 
+from desk_studio import ROLE, WORKER_EVENTS, percentage
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
 from desk_interaction import interaction_mac, read_interaction_key
 
@@ -24,7 +27,7 @@ INTERACTION_FILES = {"Read", "Write", "Edit"}
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
           "PostToolUseFailure", "PermissionRequest", "Notification", "Stop",
           "StopFailure", "PreCompact", "PostCompact", "SessionEnd")
-CLAUDE_EVENTS = EVENTS + ("PostToolBatch",)
+CLAUDE_EVENTS = EVENTS + ("PostToolBatch", *WORKER_EVENTS)
 CODEX_STALE_EVENT = "SessionStale"
 
 
@@ -37,9 +40,16 @@ def opaque_id(value):
     return hashlib.sha256(value.encode()).hexdigest()[:24]
 
 
-def tool_input_id(tool, arguments):
+def tool_input_id(tool, arguments, cwd=""):
     if not isinstance(tool, str) or not isinstance(arguments, dict):
         return ""
+    # Claude can expand a relative file name for PermissionRequest while
+    # PostToolBatch carries the original model arguments (including on denial).
+    # Normalize only the matching hash, never the command shown for approval.
+    path = arguments.get("file_path")
+    if tool in INTERACTION_FILES and isinstance(path, str) and path and isinstance(cwd, str) and cwd:
+        paths = ntpath if ntpath.splitdrive(cwd)[0] else posixpath
+        arguments = {**arguments, "file_path": paths.normpath(paths.join(cwd, path))}
     return opaque_id(json.dumps([tool, arguments], sort_keys=True, separators=(",", ":")))
 
 
@@ -78,19 +88,32 @@ def sanitize_event(event, agent="claude", *, native_codex=False):
     tool_use = event.get("tool_use_id")
     if agent == "claude" and isinstance(tool_use, str) and 0 < len(tool_use) <= 4096:
         payload["tool_use_id"] = opaque_id(tool_use)
-    if agent == "claude" and name == "Stop" and isinstance(event.get("agent_id"), str) and event["agent_id"]:
-        payload["subagent"] = True
+    worker = event.get("agent_id")
+    if agent == "claude" and isinstance(worker, str) and worker:
+        payload["worker_id"] = opaque_id(worker)
+        if name in ("Stop", "StopFailure"):
+            payload["subagent"] = True
+        if name == "SubagentStart":
+            role = event.get("agent_type")
+            if isinstance(role, str) and ROLE.fullmatch(role):
+                payload["role"] = role
     if native_codex:
         payload["codex_approval_hook"] = True
+    if agent == "claude" and name in ("PostToolUse", "PostToolUseFailure"):
+        duration = event.get("duration_ms")
+        if type(duration) is int and 0 <= duration <= 86400000:
+            payload["duration_ms"] = duration
     arguments = event.get("tool_input")
-    if agent == "claude" and name in ("PermissionRequest", "PostToolUse", "PostToolUseFailure"):
-        identifier = tool_input_id(tool, arguments)
+    if agent == "claude" and name in ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure"):
+        identifier = tool_input_id(tool, arguments, cwd)
         if identifier:
             payload["tool_input_id"] = identifier
     if name == "PostToolBatch" and isinstance(event.get("tool_calls"), list):
-        identifiers = [tool_input_id(call.get("tool_name"), call.get("tool_input"))
-                       for call in event["tool_calls"][:64] if isinstance(call, dict)]
+        calls = [call for call in event["tool_calls"][:64] if isinstance(call, dict)]
+        identifiers = [tool_input_id(call.get("tool_name"), call.get("tool_input"), cwd) for call in calls]
         payload["completed_tool_inputs"] = [identifier for identifier in identifiers if identifier]
+        payload["completed_tool_uses"] = [opaque_id(call["tool_use_id"]) for call in calls
+                                          if isinstance(call.get("tool_use_id"), str) and 0 < len(call["tool_use_id"]) <= 4096]
     if ((name in ("PreToolUse", "PermissionRequest") or (native_codex and name == "PostToolUse"))
             and isinstance(arguments, dict)
             and not tool.lower().startswith("mcp__")):
@@ -127,7 +150,10 @@ def shell_detail(arguments):
         if type(timeout) is not int or timeout < 1:
             raise ValueError("invalid shell timeout")
         timeout_label = f"Timeout {timeout} ms"
-    return "\n\n".join(part for part in (description, timeout_label, command) if part)
+    # Put the executable input first. A long model description must not push
+    # the command below the fold on the 480 x 272 approval screen.
+    description_label = "Description  " + description if description else ""
+    return "\n".join(part for part in ("Command", command, "End", timeout_label, description_label) if part)
 
 
 def file_detail(tool, arguments):
@@ -201,7 +227,10 @@ def interaction_request(event):
     if name == "PermissionRequest" and tool in (INTERACTION_SHELLS | INTERACTION_FILES):
         cwd = interaction_text(event.get("cwd"), PREVIEW_BYTES)
         body = shell_detail(arguments) if tool in INTERACTION_SHELLS else file_detail(tool, arguments)
-        detail = interaction_text(f"CWD {cwd}\n\n{body}", PREVIEW_BYTES, multiline=True)
+        detail = interaction_text(f"CWD {cwd}\n{body}", PREVIEW_BYTES, multiline=True)
+        preview = metadata.get("tool_preview", "")
+        if preview and len(preview.encode("utf-8")) <= 512 and preview in body:
+            request["preview"] = preview
         return {**request, "kind": "approval", "tool": tool, "detail": detail}
     if (name == "PreToolUse" and tool == "AskUserQuestion"
             and not (arguments.keys() - {"questions", "answers", "metadata"}) and not arguments.get("answers")):
@@ -267,12 +296,26 @@ def relay_interaction(event, port):
         print(json.dumps(decision))
 
 
+def context_sample(event):
+    """Allow only an opaque session id and the CLI's own context percentage."""
+    if not isinstance(event, dict) or not isinstance(event.get("context_window"), dict):
+        raise ValueError("missing context window")
+    sid = event.get("session_id")
+    if not isinstance(sid, str) or not 0 < len(sid) <= 4096:
+        raise ValueError("missing session")
+    return {"session_id": "claude-" + opaque_id(sid),
+            "used_percentage": percentage(event["context_window"].get("used_percentage"))}
+
+
 def main(argv=None):
     try:
         parser = argparse.ArgumentParser()
         parser.add_argument("--agent", choices=("claude", "codex"), default="claude")
         parser.add_argument("--port", type=int, default=47824)
-        parser.add_argument("--interaction", action="store_true")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--interaction", action="store_true")
+        mode.add_argument("--context", action="store_true")
+        mode.add_argument("--context-only", action="store_true")
         args = parser.parse_args(argv)
         if not 1 <= args.port <= 65535:
             return 0
@@ -284,13 +327,22 @@ def main(argv=None):
             if args.agent == "claude":
                 relay_interaction(event, args.port)
             return 0
-        event = sanitize_event(event, args.agent, native_codex=args.agent == "codex")
-        req = urllib.request.Request(f"http://127.0.0.1:{args.port}/hook",
+        context = args.context or args.context_only
+        if context:
+            if args.agent != "claude":
+                return 0
+            event = context_sample(event)
+            if args.context:
+                print(f"Context {event['used_percentage']}%", flush=True)
+        else:
+            event = sanitize_event(event, args.agent, native_codex=args.agent == "codex")
+        route = "context" if context else "hook"
+        req = urllib.request.Request(f"http://127.0.0.1:{args.port}/{route}",
                                      data=json.dumps(event, ensure_ascii=False).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
         # Never send localhost metadata through an environment-configured proxy.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=.4) as response:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoInteractionRedirect())
+        with opener.open(req, timeout=.15 if context else .4) as response:
             response.read(1024)
     except Exception:
         pass

@@ -31,7 +31,7 @@ constexpr uint8_t TouchAddress = 0x5D;
 constexpr uint16_t TouchProduct = 0x8140, TouchStatus = 0x814E, TouchPoint = 0x814F, TouchResolution = 0x8048;
 constexpr uint32_t TouchPollMs = 8, TouchReleaseMs = 150;
 constexpr uint32_t ButtonDebounceMs = 40;
-constexpr uint32_t ThemeSaveRetryMs = 1000;
+constexpr uint32_t PreferenceSaveRetryMs = 1000;
 constexpr size_t TouchQueueSize = 16;
 constexpr size_t SerialLineCapacity = 128 * 1024 + 1;
 constexpr int UsbRxCapacity = 32 * 1024;
@@ -51,10 +51,11 @@ bool panelGammaEnabled = true;
 agent_model_t *model = nullptr, *incoming = nullptr;
 live_source_t live;
 agent_ui_t *ui = nullptr;
-Preferences themePreferences;
-bool themePreferencesReady = false;
+Preferences deskPreferences;
+bool deskPreferencesReady = false;
 agent_theme_id_t savedTheme = AGENT_THEME_DEFAULT;
-uint64_t nextThemeSaveAttempt = 0;
+uint16_t savedIdleSeconds = AGENT_CLOCK_DEFAULT_SECONDS;
+uint64_t nextPreferenceSaveAttempt = 0;
 bool touchReady = false;
 lv_timer_t *touchReadTimer = nullptr;
 TouchSample sampled = {}, delivered = {};
@@ -268,7 +269,7 @@ bool sendInteraction(void *, const char *id, const char *action, const uint8_t *
       break;
     }
   }
-  if (!request) return false;
+  if (!request || (request->expires_ms && nowMs() >= request->expires_ms)) return false;
 
   char line[64];
   int length;
@@ -314,8 +315,9 @@ void printStatus() {
                 (int)esp_reset_reason(), (unsigned long)millis(),
                 (unsigned)PanelInversion, (unsigned)PanelRotation,
                 ui && agent_ui_hides_offline(ui) ? "online" : "all");
-  Serial.printf(" CLOCK=1 CLOCK_SYNC=%u CLOCK_VIEW=%u MODEL_TOKEN_HISTORY=1 LCD_GAMMA_X100=%u%s\n",
+  Serial.printf(" CLOCK=1 CLOCK_SYNC=%u CLOCK_VIEW=%u CLOCK_IDLE_S=%u MODEL_TOKEN_HISTORY=1 LCD_GAMMA_X100=%u%s\n",
                 (unsigned)(clockLocalEpochMs != 0), (unsigned)(ui && agent_ui_clock_visible(ui)),
+                ui ? agent_ui_idle_seconds(ui) : 0U,
                 panelGammaEnabled ? AGENT_PANEL_GAMMA_X100 : 100U, ui && touchReady ? " INTERACTION=1" : "");
 }
 
@@ -329,7 +331,7 @@ void handleUsbLine(uint64_t now) {
     } else if (serialLine[0] == '{') {
       char error[160];
       uint64_t generated;
-      if (agent_source_parse_json(incoming, serialLine, now, true, &generated, error, sizeof(error))) {
+      if (agent_source_parse_live_frame(incoming, serialLine, now, &generated, error, sizeof(error))) {
         live_source_accept(&live, model, incoming, generated, 0, now);
       }
     }
@@ -358,23 +360,30 @@ void pollUsb(uint64_t now) {
   }
 }
 
-void restoreTheme() {
+void restorePreferences() {
   if (!ui) return;
-  themePreferencesReady = themePreferences.begin("agent-desk");
-  if (!themePreferencesReady) return;
-  uint8_t saved = themePreferences.getUChar("theme", AGENT_THEME_DEFAULT);
+  deskPreferencesReady = deskPreferences.begin("agent-desk");
+  if (!deskPreferencesReady) return;
+  uint8_t saved = deskPreferences.getUChar("theme", AGENT_THEME_DEFAULT);
   if (saved < AGENT_THEME_COUNT) savedTheme = static_cast<agent_theme_id_t>(saved);
   agent_ui_set_theme(ui, savedTheme);
+  agent_ui_set_idle_seconds(ui, deskPreferences.getUShort("idleSeconds", AGENT_CLOCK_DEFAULT_SECONDS));
+  savedIdleSeconds = agent_ui_idle_seconds(ui);
 }
 
-void persistTheme(uint64_t now) {
-  if (!themePreferencesReady || now < nextThemeSaveAttempt) return;
+void persistPreferences(uint64_t now) {
+  if (!deskPreferencesReady || now < nextPreferenceSaveAttempt) return;
   agent_theme_id_t theme = agent_ui_get_theme(ui);
-  if (theme == savedTheme) return;
-  if (themePreferences.putUChar("theme", static_cast<uint8_t>(theme)) == sizeof(uint8_t)) {
-    savedTheme = theme;
-  } else {
-    nextThemeSaveAttempt = now + ThemeSaveRetryMs;
+  if (theme != savedTheme) {
+    if (deskPreferences.putUChar("theme", static_cast<uint8_t>(theme)) == sizeof(uint8_t))
+      savedTheme = theme;
+    else nextPreferenceSaveAttempt = now + PreferenceSaveRetryMs;
+  }
+  uint16_t seconds = agent_ui_idle_seconds(ui);
+  if (seconds != savedIdleSeconds) {
+    if (deskPreferences.putUShort("idleSeconds", seconds) == sizeof(seconds))
+      savedIdleSeconds = seconds;
+    else nextPreferenceSaveAttempt = now + PreferenceSaveRetryMs;
   }
 }
 
@@ -420,7 +429,7 @@ void setup() {
   }
   ui = agent_ui_create(lv_screen_active(), model);
   if (ui && touchReady) agent_ui_set_interaction_callback(ui, sendInteraction, nullptr);
-  restoreTheme();
+  restorePreferences();
   lv_refr_now(display);
   digitalWrite(Backlight, HIGH);
   printStatus();
@@ -447,6 +456,6 @@ void loop() {
     agent_ui_update(ui, now, false);
     nextUpdate = now + (agent_ui_clock_visible(ui) ? 32 : 60);
   }
-  persistTheme(now);
+  persistPreferences(now);
   delay(sampled.pressed || touchQueued || Serial.available() > 0 ? 1 : 2);
 }

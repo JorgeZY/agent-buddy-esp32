@@ -6,12 +6,36 @@ Agent Desk is a small desk display for Codex and Claude Code. A local Windows br
 
 ![Agent Desk desktop simulator preview](simulator/docs/preview.png)
 
+**Running from a fresh clone on Windows**　If the display already has the firmware you need, follow the [source bridge setup](docs/claude-code-live.md#从源码运行桥接). To update the display, [build the Agent Desk firmware](docs/claude-code-live.md#构建设备固件). The checked-in `firmware/app.bin` belongs to the original Agent Buddy.
+
 ## Read the display
 
-- **Select a session.** Each page shows three cards. Multiple sessions in the same project get separate cards. Tap a card to switch the main panel, then swipe across the cards or use the header arrows to change pages. The bridge retains up to 30 session records.
+- **Select a session.** Each page shows up to three session cards. Multiple sessions in the same project get separate cards. Tap a card to switch the main panel, then swipe across the cards or use the header arrows to change pages. The bridge retains up to 30 session records.
 - **Follow progress.** The main panel shows the session name, elapsed time for the current turn, and current action. Unnamed sessions show their directory name. Pixel characters change with the client and state. A completed turn marks the end of the current reply. The timer freezes when the session stops sending updates for an extended period.
-- **Inspect tool calls.** Tap the character or task area to open details and scroll through the latest available tool call for that turn. A new turn clears the details. Handle approvals and questions in the Codex window or Claude Code terminal that raised them.
+- **Inspect tool calls.** Tap the details link. The updated bridge retains the five most recent Claude Code tool calls for the current turn. A new turn clears the list.
 - **Hide offline sessions.** Use the header filter to show online sessions only. Switch back to all sessions to see offline records and their last observed durations.
+
+## Using the Claude Code CLI
+
+Swipe left or right on the main panel to cycle through sessions across pages. Swiping the bottom row changes pages while keeping the current session selected. Claude Code and Codex share the list. A four-character suffix distinguishes Claude terminals with the same name. Tap a running, waiting, or error count to cycle through matching sessions.
+
+| Current session | Context and compaction |
+| --- | --- |
+| ![Claude dashboard](simulator/docs/claude-dashboard.png) | ![Recent context percentages](simulator/docs/claude-usage.png) |
+| **Pixel team** | **Session skyline** |
+| ![Agent tools and return states](simulator/docs/claude-squad.png) | ![Claude and Codex windows](simulator/docs/session-night.png) |
+| **Away** | **While you were away** |
+| ![Elapsed time and live counts](simulator/docs/desk-away.png) | ![Review grouped by terminal](simulator/docs/desk-review.png) |
+
+Tap the character marked **小队** to inspect up to eight Claude subagents. **上下文** shows the CLI's context percentage and changes across compaction. Open **设置 → 夜景** and tap a lit window to select its terminal. Choose **设置 → 离席** before stepping away. Tap **我回来了** to review pending requests, unresolved errors and completed turns. Selecting a row never approves a request. **设置 → 回顾** reopens the review until you tap **完成**.
+
+| Tool results and durations | Files written this turn |
+| --- | --- |
+| ![Results matched to tool calls](simulator/docs/claude-tools.png) | ![Recent file writes](simulator/docs/claude-files.png) |
+
+Tap **详情** or **工具记录** to see tool results and any reported durations. **改动文件** shows up to five distinct paths from successful Claude Code writes this turn. When one session is visible, use the shortcut at the lower left. Tap **今日用量** or **TODAY** on the dashboard to open the 7-day or 30-day usage chart.
+
+On a USB device with touch replies, **审批** and **回答** open the current request. **待处理** opens the queue. Use the original terminal for free text, unsupported requests and Codex approvals. [Claude Code setup and interaction](docs/claude-code-live.md#claude-code-待处理)
 
 ## Start the portable Windows bridge
 
@@ -19,7 +43,7 @@ You need a Windows x64 computer, a USB data cable, and a JC4827W543C running **A
 
 1. Download and fully extract `agent-desk-bridge-windows-x64.zip`. The runtime is bundled, so keep `AgentDeskBridge.exe` and `_internal/` together. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases)
 2. Connect the device over USB and double-click `AgentDeskBridge.exe`. The bridge selects a single recognized ESP USB serial device automatically. If it shows a list, select the port or enter `R` to rescan.
-3. Enter `y` when prompted to register user hooks. Restart Claude Code, then open a session in any project to send events. To see Codex approval prompts, review and trust the hooks in desktop **Settings → Hooks** or CLI `/hooks`.
+3. Enter `y` when prompted to install or refresh the user hooks. Setup adds a context percentage if Claude has no configured status line. Existing status lines are preserved. [Forward context from a custom status line](docs/claude-code-live.md#上下文状态栏) Restart Claude Code, then open a session in any project to send events. To see Codex approval prompts, review and trust the hooks in desktop **Settings → Hooks** or CLI `/hooks`.
 4. Keep the bridge window open. `Agent Desk USB connected on COM…` confirms that the device answered the bridge. Press `Ctrl+C` to exit.
 
 To select a port explicitly, run the command below from the extracted folder and replace `COM5` with the port shown in Windows Device Manager. On first use, you can run `--install-user-hooks` separately to register the hooks. Changing COM ports only requires a bridge restart. [Portable bridge guide](docs/bridge-windows.md)

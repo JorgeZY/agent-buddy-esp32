@@ -47,7 +47,7 @@ def offer_hook_setup():
     try:
         if desk_bridge.user_hooks_configured(DEFAULT_PORT):
             return
-        answer = input("Set up Agent Desk hooks for your Codex and Claude Code user accounts? [y/N] ")
+        answer = input("Set up user hooks for Codex and Claude Code, plus context % if no Claude status line exists? [y/N] ")
         if answer.strip().lower() in {"y", "yes"}:
             for path in desk_bridge.install_user_hooks(DEFAULT_PORT):
                 print(f"  {path}")

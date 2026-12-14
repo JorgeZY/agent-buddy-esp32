@@ -129,8 +129,14 @@ class DailyCompletionsTests(unittest.TestCase):
                                    observe_usage=target.observe_token_usage, codex_archive=base / "archive")
 
             scan(store)
+            store.handle(hook("SessionStart"))
+            store.handle(sanitize_event({"hook_event_name": "SessionStart", "session_id": CHILD}))
             expected = {"date": "2026-11-26", "total": 60 + 30 + 25 + 30 + 84 + 10 + 22}
             snapshot = store.snapshot()
+            self.assertNotIn("last_usage", snapshot["sessions"][1])
+            self.assertTrue(all(len(parts) == 1 for _, parts, _ in store.daily.tokens.values()))
+            self.assertNotIn("last_usage", snapshot["sessions"][2])
+            self.assertNotIn("private", json.dumps(snapshot))
             self.assertEqual(snapshot["daily_tokens"], expected)
             history = snapshot["token_history"]
             self.assertEqual(history["models"], ["gpt-6.2-sol", "claude-sonnet-4-6", "gpt-6-astra"])

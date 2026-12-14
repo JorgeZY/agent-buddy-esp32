@@ -13,7 +13,27 @@ Codex / Claude 钩子 ─ desk_hook.py ─┴─ desk_bridge.py (127.0.0.1:47824
 
 ## Windows 首次接入
 
-按照 [Windows 开发环境](windows-dev.md) 安装桥接依赖，然后在仓库根目录执行。通常只需合并一次当前 Windows 用户的钩子配置。
+### 从源码运行桥接
+
+在 Windows x64 上安装 Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)，用有仓库读取权限的 GitHub 账号克隆到固定目录。已克隆时直接进入仓库根目录。以下命令在 PowerShell 中运行。
+
+```powershell
+git clone https://github.com/JorgeZY/agent-buddy-esp32.git
+cd agent-buddy-esp32
+```
+
+如果屏幕已运行所需版本，只需给 USB 桥接准备 Python 和 pyserial。首次配置时执行下面两条命令。已经用 [Windows 开发环境](windows-dev.md) 建好虚拟环境的用户可跳过。
+
+```powershell
+uv venv --python 3.12 .\bridge\.venv
+uv pip install --python .\bridge\.venv\Scripts\python.exe pyserial==3.5
+```
+
+如果还需要编译和刷写屏幕，先按下文的[构建设备固件](#构建设备固件)准备完整环境，再回来配置钩子。仓库根目录的 `setup.ps1`、`setup.cmd` 用于原版 Agent Buddy。
+
+### 注册用户钩子
+
+同时接入 Codex 和 Claude Code 时，在仓库根目录执行一次。
 
 ```powershell
 .\start-agent-desk-usb.cmd --install-user-hooks
@@ -21,7 +41,7 @@ Codex / Claude 钩子 ─ desk_hook.py ─┴─ desk_bridge.py (127.0.0.1:47824
 
 安装命令把 Claude Code 的状态钩子合并到 `~/.claude/settings.json`，把 Codex 的审批钩子合并到 `~/.codex/hooks.json`。如有自定义用户目录，则使用 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME`。已有配置在首次修改前备份为同目录的 `*.agent-desk.bak`。[Claude Code 用户设置](https://code.claude.com/docs/en/settings#settings-files-and-who-they-affect) [Codex 钩子位置](https://learn.chatgpt.com/docs/hooks#where-codex-looks-for-hooks)
 
-已经安装状态钩子的用户，可以只更新 Claude Code 配置。更新后重启 Claude Code，让新钩子生效。
+只配置 Claude Code 时，改用下面这条命令。以上两种方式选一种，完成后重启 Claude Code，让新钩子生效。移动仓库目录后需要重新注册。
 
 ```powershell
 .\start-agent-desk-usb.cmd --install-claude-hooks
@@ -39,27 +59,89 @@ Codex / Claude 钩子 ─ desk_hook.py ─┴─ desk_bridge.py (127.0.0.1:47824
 
 ### Claude Code 待处理
 
-收到可以在设备处理的请求时，顶栏显示「待处理」和请求数。一条请求直接打开，多条请求按收到的顺序列出。
+当前会话有可操作的请求时，点主面板上的「审批」或「回答」直接打开。顶栏「待处理」汇总所有 Claude 会话的可操作请求。一条请求直接打开，多条按收到的顺序列出。请求剩余时间由桥接计算，最后五秒变色。核对项目、四位会话标识和完整内容后再提交。
+
+| 工具审批 | 选择题 |
+| --- | --- |
+| ![工作目录、实际命令和单次决定](../simulator/docs/claude-approval.png) | ![Claude 多选题](../simulator/docs/claude-question.png) |
 
 - 审批页可滚动查看命令、工作目录或文件变更，选择「允许一次」或「拒绝」。屏幕支持能够完整展示的 `Bash`、`PowerShell`、`Read`、`Write` 和 `Edit`。
 - 选择题按顺序展示，支持单选和多选，最后一题提交整组答案。自由输入可以点「交给电脑」，回终端继续。
 - 点「交给电脑」、USB 断开或等待超过 25 秒时，Claude 继续使用原生交互。涉及敏感字段、内容过长、无法完整显示或其他类型的请求也由终端处理。
 
-设备状态出现 `INTERACTION=1` 时表示固件支持触屏回传。桌面预览和 Codex 会话继续提供状态提示。
+设备状态出现 `INTERACTION=1` 时表示固件支持触屏回传。桌面预览和 Codex 会话继续提供状态提示。电脑先处理、请求过期或会话结束后，旧表单不能再提交。点「详情」或「工具记录」可以查看主会话的调用。
 
-设备运行时，短按板上的 **BOOT** 键，或在屏幕上选择 **设置 → 显示时间**，即可打开时钟。轻点时钟画面可返回。连续一分钟没有会话在执行任务或等待审批时，屏幕会自动进入时钟。有会话恢复活动时，自动打开的时钟会让出屏幕。USB 桥接同步电脑的本地时间与时区，设备在保持供电时可以继续走时。设备重启后的首次同步前显示 `--:--`。
+### 上下文状态栏
+
+升级后重新执行 `--install-claude-hooks`，再重启 Claude Code。安装器在没有 `statusLine` 时注册一个显示 `Context 41%` 这类文本的命令，已有自定义状态栏会保留。桥接只接收当前会话的哈希标识和 [Claude Code 状态栏](https://code.claude.com/docs/en/statusline)给出的 `context_window.used_percentage`。数值按百分比取整，最多保留最近 12 个有变化的读数。没有有效样本时隐藏入口。只有收到压缩事件及前后的采样，页面才显示这次压缩的差值。这里不推算账号额度。
+
+自定义状态栏若已用 PowerShell 读取原始 JSON，可在现有脚本中加一条转发命令。下面假设 `$json` 保存读入的原文，按实际解压目录和端口替换。脚本继续照常生成自己的状态栏。
+
+```powershell
+$json | & 'C:\AgentDesk\AgentDeskBridge.exe' hook --agent claude --port 47824 --context-only
+```
+
+源码版把可执行文件和 `hook` 换为虚拟环境中的 Python 和 `bridge/desk_hook.py` 的完整路径。`--context-only` 不输出任何文本。收到重复百分比不会重复采样，单独的状态栏更新也不会创建会话或延长在线时间。
+
+### 像素小队和离席回顾
+
+[子代理事件](https://code.claude.com/docs/en/hooks#subagentstart)按会话标识与匿名成员 ID 匹配，未观察到开始的子代理不会新建工位。点小队角色进入，每页可查看主会话与两名子代理，最多保留八名成员。成员的工具记录单独更新，不计入主会话的调用次数。后台成员刚返回时可跨过紧接着的一次自动提示，在后续新一轮清理。
+
+「设置 → 夜景」与「设置 → 离席」支持 Claude Code 和 Codex。回顾按会话归并，只在本次设备运行期间保留，关闭回顾后清除。触摸记录会定位仍在线的会话，不能直接批准工具请求。详见[小屏操作](使用手册.md#小队上下文和离席回顾)。
+
+### 切换会话和查看今日用量
+
+Claude Code 与 Codex 始终共用一个列表。左滑主卡选中下一条可见会话，右滑选中上一条，首尾循环。横滑底部卡片区只翻页。只需接入 Claude 钩子时，可使用上文的 `--install-claude-hooks`，它不会改动 Codex 配置。
+
+没有可见会话时可点左下角的「桌面时钟」。只有一条可见会话且没有工具记录时，点「今日用量」可查看 7 天或 30 天的历史。有两条会话且今日数据可用时，点第三格「TODAY」进入同一张图。返回会恢复原来的主屏和选中项。
+
+顶栏的「运行」「待确认」「出错」显示各类在线会话数。点按可跨页选中下一条同类会话，不会提交审批或回答。
+
+短按板上的 **BOOT** 键或选择 **设置 → 显示时间** 打开时钟。点「今日 Token」进入用量图，点时钟其他区域退出。**设置 → 空闲时钟** 可选 30 秒、1 分钟（默认）、5 分钟或手动，重启后保留。所选范围内没有活动会话和待处理请求才自动计时。任务恢复或收到审批请求时，自动时钟会退出。
+
+USB 桥接同步电脑的本地时间与时区，设备在保持供电时可以继续走时。设备重启后的首次同步前显示 `--:--`。
 
 时钟底部合计当天正常结束的 Codex 和 Claude Code 会话轮次，以及本机日志记录的输入和输出 Token 用量（含缓存）。桥接按电脑本地日期归集并对重复记录去重。
 
 ### 构建设备固件
 
-先构建一次模拟器以下载 LVGL 与 cJSON。设备构建使用 Arduino ESP32 3.3.12 和 `GFX Library for Arduino` 1.6.9。可以用 `-ArduinoCli` 指定已装好这些依赖的 `arduino-cli` 可执行文件，默认使用项目工具链 `.tools/arduino/bin/arduino-cli.exe`。
+从干净的源码目录开始，先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Arduino CLI](https://docs.arduino.cc/arduino-cli/installation/)，确认 PowerShell 能找到 `uv` 和 `arduino-cli`。在仓库根目录准备开发环境并构建模拟器，设备脚本会复用它下载的 LVGL 和 cJSON。首次配置需要联网。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-device.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup-dev.ps1
+. .\tools\dev-env.ps1
+cmake -S simulator -B simulator/build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build simulator/build --parallel 4
+ctest --test-dir simulator/build --output-on-failure
 ```
 
-脚本将 Agent Desk 固件编译到 `.tools/arduino/desk-binaries/`。仓库 `firmware/` 下的预编译固件用于原版 Agent Buddy。
+开发环境脚本不安装 Arduino 工具链。首次使用系统中的 Arduino CLI 时，通过[乐鑫稳定版索引](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)安装对应版本的板级支持和显示库。
+
+```powershell
+$index = 'https://espressif.github.io/arduino-esp32/package_esp32_index.json'
+arduino-cli core update-index --additional-urls $index
+arduino-cli core install esp32:esp32@3.3.12 --additional-urls $index
+arduino-cli lib update-index
+arduino-cli lib install "GFX Library for Arduino@1.6.9"
+```
+
+编译 JC4827W543C 固件时显式指定系统中的 Arduino CLI。省略 `-ArduinoCli` 会使用本地的 `.tools/arduino/bin/arduino-cli.exe`，该文件不随 Git 分发。
+
+```powershell
+$cli = (Get-Command arduino-cli -CommandType Application).Source
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-device.ps1 -ArduinoCli $cli -Jobs 2
+```
+
+### 选择刷写文件
+
+确认编译成功后，从 `.tools/arduino/desk-binaries/` 选一个文件。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。刷写前关闭占用目标 COM 口的桥接程序和串口监视器，备份需要保留的数据。
+
+| JC4827W543C 使用场景 | 文件 | 起始地址 |
+| --- | --- | --- |
+| 现有 4 MB `huge_app` 布局，已确认 `app0` 在 `0x10000` 且容量为 `0x300000` | `agent_desk_device.ino.bin` | `0x10000` |
+| 4 MB 新板或需要全量重装，会覆盖原有分区和设备设置 | `agent_desk_device.ino.merged.bin` | `0x0` |
+
+在[乐鑫 Flash 下载工具](https://docs.espressif.com/projects/esp-test-tools/zh_CN/latest/esp32s3/production_stage/tools/flash_download_tool.html)中选择 ESP32-S3、Develop 和实际 COM 口，只勾选所选文件与对应地址。保留固件原始参数，出现 `DoNotChgBin` 选项时勾选它。无需额外执行 `ERASE`。成功后关闭工具、重启屏幕，按[注册用户钩子](#注册用户钩子)和[真机连接](#jc4827w543c-真机)两节启动桥接。
 
 ## 本机 Codex 会话
 
@@ -88,6 +170,8 @@ Codex 的审批通过用户级 `PermissionRequest` 钩子接入。首次在 Code
 .\simulator\build\agent-buddy-sim.exe --live-file .\bridge\state\desk-live.json
 ```
 
+使用 Windows 便携桥接时，把文件路径改成 `"$env:LOCALAPPDATA\AgentDesk\desk-live.json"`。
+
 ## 状态规则
 
 配置使用官方命令钩子的 `command` + `args` 形式直接执行 Python，避免对项目路径做 shell 字符串拼接。`Stop` 对应一次响应结束。状态钩子上报下表中的事件，独立的交互钩子等待设备提交。[官方 Hooks 参考](https://code.claude.com/docs/en/hooks)
@@ -101,7 +185,8 @@ Codex 的审批通过用户级 `PermissionRequest` 钩子接入。首次在 Code
 | `PermissionRequest` | 等待用户确认 |
 | `PostToolBatch` | 本批对应的待审批调用已结束，可退出等待 |
 | `Notification` | 只处理权限、交互和空闲提示 |
-| `PreCompact` | 整理上下文 |
+| `SubagentStart`、`SubagentStop` | 小队成员加入或返回，子代理工具在所属工位显示 |
+| `PreCompact` | 整理上下文，保留压缩前比例 |
 | `PostToolUseFailure`、`StopFailure` | 错误，详细原因回终端查看 |
 | `Stop` | 本轮回复结束 |
 | `SessionEnd` | 会话离线 |
@@ -111,8 +196,8 @@ Codex 的审批通过用户级 `PermissionRequest` 钩子接入。首次在 Code
 Claude Code CLI 请求普通工具权限时，卡片随 `PermissionRequest` 切到等待确认。沙箱网络审批通过延迟送达的 `permission_prompt` 通知进入同一状态。并行工具的结果会按调用匹配，用户拒绝的调用由 `PostToolBatch` 或本轮结束收束。[Claude Code 钩子参考](https://code.claude.com/docs/en/hooks#permissionrequest)
 
 - 卡片按会话标识分开计时并保留详情，同一项目可以有多张卡。思考、执行和等待确认排在最前，其次是其余在线卡、已完成卡和离线卡。同类卡片按原有会话顺序显示。状态变化时卡片重新排序，当前页与会话选择保留到可见范围内。
-- 一页显示三张卡，最多保留 30 条会话记录。卡片区向左滑看下一页，向右滑看上一页，也可以点顶栏页码两侧的箭头。点卡片切换主界面。留存已达 30 条时，优先移除最久未更新的离线会话；全部在线时，移除最久未更新的会话。
-- 顶栏显示已接入的会话数，空位排除在计数之外。筛选后如有隐藏的会话，显示可见数与总数，如「会话4/7」。
+- 一页最多显示三张会话卡，最多保留 30 条会话记录。卡片区向左滑看下一页，向右滑看上一页，也可以点顶栏页码两侧的箭头。点卡片切换主界面。留存已达 30 条时，优先移除最久未更新的离线会话；全部在线时，移除最久未更新的会话。
+- 顶栏显示已接入的会话数。预留空位不会显示为离线卡，也不占计数。筛选后如有隐藏的会话，显示可见数与总数，如「会话4/7」。
 - 顶栏的会话开关显示当前模式。「仅在线」隐藏离线卡和空位，再按状态优先级分页。「全部」恢复查看离线会话及其耗时和命令详情。
 - 同一个 USB 桥接接收各项目的 Codex 和 Claude Code 会话，按会话标识区分。主界面和卡片优先显示保存的会话名称。未命名时显示目录名。
 - 桥接每 0.5 秒原子替换快照。渲染器发现文件时间戳超过 10 秒未更新，会显示连接失效。
@@ -121,13 +206,19 @@ Claude Code CLI 请求普通工具权限时，卡片随 `PermissionRequest` 切�
 
 ## 数据与范围
 
-点任务区可打开「命令详情」，查看本轮最近一次可展示的 Shell 命令、文件路径或工具名称。长命令会换行，可在详情内滚动。工具调用可在本轮结束后继续查看，新一轮开始时清空。在新一轮有可展示的调用前，界面显示「暂无详情」。
+点「详情」查看工具调用。没有小队标记时也可点角色。Claude Code 的「工具记录」按每轮 `PreToolUse` 计次，显示最近五次的工具名和经过筛选的命令或文件路径。相同的近期调用 ID 会去重，审批、结果和批次通知不会重复计数。卡片上优先显示长路径末端的文件名，详情可滚动查看完整预览。只有工具名称时不会沿用上一个工具的参数。本轮结束后记录保留到下一轮开始。
+
+桥接通过同一个 `tool_use_id` 将 `PostToolUse` 和 `PostToolUseFailure` 对应到工具调用。成功或失败可以在主卡与记录里查看，耗时只取 [Claude Code 钩子](https://code.claude.com/docs/en/hooks#posttooluse-input)提供的 `duration_ms`。未收到匹配结果时留空，批准权限或批次结束不会算作成功。屏幕不接收工具输出正文。
+
+「改动文件」列出本轮 `Edit`、`Write`、`MultiEdit` 和 `NotebookEdit` 成功写入的最近五个不同路径。重复路径移到最前，过长路径保留末尾。它只覆盖上述编辑事件，Bash 中的写操作、外部编辑器和 Git 工作区差异不在范围内。单会话时左下角有快捷入口。多会话时先选中项目，再点「详情」和「改动文件」。
+
+主面板只显示当前会话的上下文比例。快照不再附带上一条回复的输入、输出和缓存明细。本地历史统计合并流式记录后只持久化用量合计，读取旧版的分项台账时会合并为合计值。
 
 在设置里打开「Token 用量」可以查看最近 7 天或 30 天的每日与累计用量，并按具体模型筛选。桥接从本地会话日志汇总输入和输出 Token，按日志中的模型 ID 和电脑本地日期归档。无法从日志确认模型的用量归入「未知模型」。默认启动器会读取 Codex 和 Claude Code 的日志。统计包含日志记录的缓存 Token，首次可回填的历史取决于本机保留的日志。
 
 状态钩子和 Codex 适配器筛选可展示字段，再通过本机回环地址发送。预览最多 1536 个 UTF-8 字节，常见令牌、密码和私钥会用 [redacted] 遮盖。本机状态快照只记录筛选后的命令或路径等状态字段。
 
-HTTP 服务只绑定 `127.0.0.1:47824`，拒绝带浏览器 Origin 的请求，限制请求大小。`GET /status` 返回同一快照结构，`POST /hook` 接收标准化元数据。Claude 交互钩子与桥接使用用户目录中的临时密钥签署请求和回执。选择题内容和审批表单只留在桥接内存，并通过 USB 发给设备。设备提交按一次性请求 ID 回传。
+HTTP 服务只绑定 `127.0.0.1:47824`，拒绝带浏览器 Origin 的请求，限制请求大小。`GET /status` 返回同一快照结构，`POST /hook` 接收标准化元数据，`POST /context` 接收匿名会话标识和上下文已用百分比。Claude 交互钩子与桥接使用用户目录中的临时密钥签署请求和回执。选择题内容和审批表单只留在桥接内存，并通过 USB 发给设备。设备提交按一次性请求 ID 回传。
 
 原有硬件桥接 `agent_bridge.py` 的 `47823` 端口和配置保持独立。新版桌面启动器不会触发串口扫描、声音播放、键鼠检测或配额服务。
 
@@ -141,9 +232,23 @@ HTTP 服务只绑定 `127.0.0.1:47824`，拒绝带浏览器 Origin 的请求，�
       "agent": "claude",
       "session_id": "claude-000000000000000000000000",
       "project": "my-project",
-      "state": "working",
-      "action": "修改文件",
+      "state": "thinking",
+      "action": "继续分析",
       "detail": "src/main.c",
+      "tool_count": 3,
+      "last_tool": "Edit",
+      "last_outcome": {"status": "ok", "duration_ms": 42},
+      "changed_files": ["src/main.c"],
+      "previous_tools": [
+        {"name": "Read", "preview": "src/main.c", "outcome": {"status": "ok"}},
+        {"name": "Bash", "preview": "ctest", "outcome": {"status": "failed", "duration_ms": 1240}}
+      ],
+      "context": {"samples": [41, 82, 19, 28], "compacting": false, "before": 82, "after": 19},
+      "workers": [
+        {"id": "a123456789abcdef01234567", "role": "Explore", "state": "working",
+         "tool": "Read", "preview": "src/main.c", "elapsed_seconds": 8}
+      ],
+      "last_completed_ms": 1794999991000,
       "connected": true,
       "demo": false,
       "elapsed_seconds": 12
@@ -153,6 +258,14 @@ HTTP 服务只绑定 `127.0.0.1:47824`，拒绝带浏览器 Origin 的请求，�
 ```
 
 示例只展示第一项。实际 `sessions` 固定为三项基础记录，额外的会话在可选的 `overflow_sessions` 数组里，合计上限 30。`generated_at_ms` 是每次发布的 UTC 毫秒时间戳。`elapsed_seconds` 可以为 `null`。字符串容量按 UTF-8 字节计算，会话标识 63、项目 127、动作 255、详情 4095。
+
+新增的 `context`、`workers` 和 `last_completed_ms` 都可省略。最近一次回复完成的 UTC 毫秒时间戳可让离席回顾识别两帧间完成又关闭的会话。成员工具预览上限为 160 个 UTF-8 字节。USB 帧空间不足时会裁减可选的历史行和小队成员。
+
+`tool_count`、`last_tool`、`previous_tools` 都是可选字段。当前工具的预览复用 `detail`，更早的调用按时间倒序列在 `previous_tools` 中，最多四项，每条预览最多 512 个 UTF-8 字节。旧桥接提供的单条详情仍可查看。
+
+`last_outcome` 和旧记录里的 `outcome` 可省略。`status` 取 `ok` 或 `failed`，可选的 `duration_ms` 是 0 至 86400000 的整数。`changed_files` 是可选路径数组，每项最多 255 个 UTF-8 字节。USB 快照接近 128 KiB 上限时，优先舍弃较早的可选记录以保留当前工具和待处理请求。
+
+USB 帧单独携带 `interactions`，其中 `remaining_ms` 表示发送时还可等待的毫秒数，最长 25 秒。旧桥接没有该字段时不显示倒计时。触屏回答由桥接再次校验有效期和请求 ID。128 KiB 帧空间紧张时优先移除早期预览，必要时沿用上一份完整用量图并缩短部分状态预览。不会截断审批正文或选项，装不下的请求交由电脑处理。
 
 初次扫描完成后，快照附带 `token_history` 对象。`models` 是模型 ID 列表，最多 32 项。空字符串代表未知模型，`*` 汇总超出上限的模型。`days` 按日期从早到晚提供最近 30 个自然日的数据，包含今天。每项的 `date` 为 ISO 日期，`tokens` 为与 `models` 顺序一致的整数数组。无记录的日期计为 0。
 

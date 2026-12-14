@@ -6,12 +6,36 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 ![Agent Desk 桌面模拟器预览](simulator/docs/preview.png)
 
+**换电脑后从 Git 源码运行**　屏幕已运行所需版本时，按[源码桥接步骤](docs/claude-code-live.md#从源码运行桥接)配置新电脑即可。需要更新屏幕时，按[编译和刷写说明](docs/claude-code-live.md#构建设备固件)生成 Agent Desk 镜像。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。
+
 ## 屏幕上怎么看
 
-- **选会话。** 底部每页三张卡，同一项目的多个会话也各占一张。点击卡片切换主面板，左右滑动卡片区或点击顶栏箭头翻页。桥接最多保留 30 条会话记录。
+- **选会话。** 底部每页最多三张会话卡，同一项目的多个会话也各占一张。点击卡片切换主面板，左右滑动卡片区或点击顶栏箭头翻页。桥接最多保留 30 条会话记录。
 - **看进度。** 主面板显示会话名称、本轮耗时和当前动作，像素角色随客户端和状态变化。未命名的会话显示目录名。「本轮结束」表示当前回复结束。会话长时间没有新事件时，耗时会冻结。
-- **查看工具调用。** 点击角色或任务区打开「命令详情」，滚动查看本轮最近一次可展示的工具调用。下一轮开始时清空详情。审批和提问在发出请求的 Codex 窗口或 Claude Code 终端处理。
+- **查看工具调用。** 点击「详情」查看本轮工具调用。新版桥接为 Claude Code 保留最近五次调用，新一轮开始时清空。
 - **收起离线会话。** 顶栏的「仅在线」隐藏离线卡片，切回「全部」可找回记录和断线前耗时。
+
+## 主要使用 Claude Code CLI
+
+在主卡上左滑切到下一条会话，右滑切到上一条，滑到末尾会循环。底部卡片区仍用来翻页。Claude Code 和 Codex 共用一个列表，同名的 Claude 终端可用卡片上的四位标识区分。点「运行」「待确认」「出错」可依次跳到对应的会话。
+
+| 当前会话 | 上下文与压缩 |
+| --- | --- |
+| ![Claude 主卡与上下文入口](simulator/docs/claude-dashboard.png) | ![最近的上下文变化](simulator/docs/claude-usage.png) |
+| **像素小队** | **会话夜景** |
+| ![子代理工具和返回状态](simulator/docs/claude-squad.png) | ![夜景里的 Claude 和 Codex 会话](simulator/docs/session-night.png) |
+| **离席中** | **离席回顾** |
+| ![离席计时和统计](simulator/docs/desk-away.png) | ![离席期间待确认、出错和结束的会话](simulator/docs/desk-review.png) |
+
+点「小队」角色选择子代理，点「上下文」查看当前占比和压缩前后变化。在「设置 → 夜景」点亮窗跳到对应会话。离开前点「设置 → 离席」，回来点「我回来了」查看仍需处理的请求和本轮结果。[四个功能的操作说明](docs/使用手册.md#小队上下文和离席回顾)
+
+| 工具结果与耗时 | 本轮改动文件 |
+| --- | --- |
+| ![每次调用的结果](simulator/docs/claude-tools.png) | ![已写入的文件](simulator/docs/claude-files.png) |
+
+点「详情」或「工具记录」查看主会话的调用。结果与调用 ID 匹配时，屏幕显示成功或失败，有耗时才显示时长。「改动文件」列出本轮最近成功写入的五个不同路径，单会话时可从左下角直接打开。主屏出现「今日用量」或「TODAY」时，点卡片可查看 7 天或 30 天的用量趋势。
+
+支持触控回传的 USB 屏可以点「审批」或「回答」处理当前请求，点「待处理」查看队列。未能完整展示的请求、需要自由输入的问题和 Codex 审批请在原窗口处理。[Claude Code 接入与使用](docs/claude-code-live.md#claude-code-待处理)
 
 ## 安装和启动 Windows 便携版
 
@@ -19,7 +43,7 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 1. 下载并完整解压 `agent-desk-bridge-windows-x64.zip`。包内自带运行环境，`AgentDeskBridge.exe` 和 `_internal/` 一起保留。[下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases)
 2. 接好 USB，双击 `AgentDeskBridge.exe`。如果只识别到一个 ESP USB 串口，程序会自动选中它。出现端口列表时，选对应端口，或输入 `R` 重新扫描。
-3. 首次提示注册用户钩子时，输入 `y`。重启 Claude Code 后，在任意项目打开会话即可收到事件。要在屏幕上看 Codex 审批提示，在桌面版 **Settings → Hooks** 或 CLI 的 `/hooks` 审阅并信任钩子。
+3. 首次安装或升级提示注册用户钩子时，输入 `y`。安装器在没有 Claude 状态栏时添加上下文比例，已有状态栏会原样保留。[自定义状态栏接入](docs/claude-code-live.md#上下文状态栏) 重启 Claude Code 后，在任意项目打开会话即可收到事件。要在屏幕上看 Codex 审批提示，在桌面版 **Settings → Hooks** 或 CLI 的 `/hooks` 审阅并信任钩子。
 4. 使用时让桥接窗口保持打开。出现 `Agent Desk USB connected on COM…` 表示设备已经回应桥接。退出用 `Ctrl+C`。
 
 需要手动指定串口时，在解压目录运行下面的命令，把 `COM5` 改为 Windows 设备管理器显示的端口。如果是首次使用，可以先单独运行一次 `--install-user-hooks` 来注册钩子。换 COM 口只需重启 bridge。[便携版使用说明](docs/bridge-windows.md)

@@ -213,15 +213,15 @@ bool agent_platform_poll(agent_platform_t *p, agent_key_handler_t handler, void 
 }
 
 #ifdef AGENT_SIM_SDL
-static SDL_RWops *open_theme_preference(const char *mode)
+static SDL_RWops *open_preference(const char *name, const char *mode)
 {
     char *directory = SDL_GetPrefPath("Agent Buddy", "Agent Desk");
     if (!directory) return NULL;
-    size_t capacity = strlen(directory) + sizeof("theme");
+    size_t capacity = strlen(directory) + strlen(name) + 1;
     char *path = SDL_malloc(capacity);
     SDL_RWops *file = NULL;
     if (path) {
-        snprintf(path, capacity, "%stheme", directory);
+        snprintf(path, capacity, "%s%s", directory, name);
         file = SDL_RWFromFile(path, mode);
         SDL_free(path);
     }
@@ -230,37 +230,78 @@ static SDL_RWops *open_theme_preference(const char *mode)
 }
 #endif
 
-agent_theme_id_t agent_platform_load_theme(const agent_platform_t *p)
+static uint8_t load_byte(const agent_platform_t *p, const char *name, uint8_t fallback)
 {
 #ifdef AGENT_SIM_SDL
     if (!p->headless) {
-        SDL_RWops *file = open_theme_preference("rb");
+        SDL_RWops *file = open_preference(name, "rb");
         if (file) {
             uint8_t value[2];
             size_t count = SDL_RWread(file, value, 1, sizeof(value));
             SDL_RWclose(file);
-            if (count == 1 && value[0] < AGENT_THEME_COUNT) return (agent_theme_id_t)value[0];
+            if (count == 1) return value[0];
+        }
+    }
+#else
+    (void)p; (void)name;
+#endif
+    return fallback;
+}
+
+static bool save_byte(const agent_platform_t *p, const char *name, uint8_t value)
+{
+#ifdef AGENT_SIM_SDL
+    if (!p->headless) {
+        SDL_RWops *file = open_preference(name, "wb");
+        if (!file) return false;
+        size_t count = SDL_RWwrite(file, &value, 1, 1);
+        return SDL_RWclose(file) == 0 && count == 1;
+    }
+#else
+    (void)p; (void)name; (void)value;
+#endif
+    return false;
+}
+
+agent_theme_id_t agent_platform_load_theme(const agent_platform_t *p)
+{
+    uint8_t value = load_byte(p, "theme", AGENT_THEME_DEFAULT);
+    return value < AGENT_THEME_COUNT ? (agent_theme_id_t)value : AGENT_THEME_DEFAULT;
+}
+
+bool agent_platform_save_theme(const agent_platform_t *p, agent_theme_id_t theme)
+{
+    return (unsigned)theme < AGENT_THEME_COUNT && save_byte(p, "theme", (uint8_t)theme);
+}
+
+unsigned agent_platform_load_idle_seconds(const agent_platform_t *p, unsigned fallback)
+{
+#ifdef AGENT_SIM_SDL
+    if (!p->headless) {
+        SDL_RWops *file = open_preference("idle-seconds", "rb");
+        if (file) {
+            uint16_t value;
+            if (SDL_RWread(file, &value, sizeof(value), 1) == 1) fallback = SDL_SwapLE16(value);
+            SDL_RWclose(file);
         }
     }
 #else
     (void)p;
 #endif
-    return AGENT_THEME_DEFAULT;
+    return fallback;
 }
 
-bool agent_platform_save_theme(const agent_platform_t *p, agent_theme_id_t theme)
+bool agent_platform_save_idle_seconds(const agent_platform_t *p, unsigned seconds)
 {
 #ifdef AGENT_SIM_SDL
-    if (!p->headless && (unsigned)theme < AGENT_THEME_COUNT) {
-        SDL_RWops *file = open_theme_preference("wb");
+    if (!p->headless && seconds <= UINT16_MAX) {
+        SDL_RWops *file = open_preference("idle-seconds", "wb");
         if (!file) return false;
-        uint8_t value = (uint8_t)theme;
-        size_t count = SDL_RWwrite(file, &value, 1, 1);
+        size_t count = SDL_WriteLE16(file, (uint16_t)seconds);
         return SDL_RWclose(file) == 0 && count == 1;
     }
 #else
-    (void)p;
-    (void)theme;
+    (void)p; (void)seconds;
 #endif
     return false;
 }

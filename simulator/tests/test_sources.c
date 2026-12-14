@@ -232,13 +232,14 @@ static void interaction_behavior(agent_model_t *model)
         "\"session_id\":\"claude-0123456789abcdef01234567\",\"project\":\"demo\",\"questions\":["
         "{\"text\":\"Choose colors\",\"multi_select\":true,\"options\":[{\"label\":\"Red\",\"description\":\"Warm\"},"
         "{\"label\":\"Blue\"}]}]}";
-    char interactions[sizeof(approval) + sizeof(question) + 4], error[512];
+    char interactions[sizeof(approval) + sizeof(question) + 128], error[512];
     live_source_t source;
     live_source_init(&source, model, 0);
     snprintf(interactions, sizeof(interactions), "[%s,%s]", approval, question);
     interaction_snapshot(100000, interactions);
     CHECK(live_source_tick(&source, model, PATH, 0, 100000, error, sizeof(error)));
     CHECK(model->interaction_count == 2 && !model->interactions[0].is_question);
+    CHECK(!model->interactions[0].expires_ms && !model->interactions[0].preview[0]);
     CHECK(!strcmp(model->interactions[0].detail, "echo test"));
     CHECK(model->interactions[1].is_question && model->interactions[1].question_count == 1);
     const agent_interaction_question_t *parsed = &model->interactions[1].questions[0];
@@ -271,11 +272,134 @@ static void interaction_behavior(agent_model_t *model)
     snapshot(114000, false, "claude", "waiting", 0);
     CHECK(live_source_tick(&source, model, PATH, 14000, 114000, error, sizeof(error)));
     CHECK(!model->interaction_count);
+
+    /* A relative lifetime loses transport age. Neither a newer heartbeat with
+     * a longer TTL nor an older bridge without the field may extend it. */
+    snprintf(interactions, sizeof(interactions), "[{\"remaining_ms\":2500,\"preview\":\"echo test\",%s,%s]",
+             approval + 1, question);
+    interaction_snapshot(115000, interactions);
+    CHECK(live_source_tick(&source, model, PATH, 15500, 115500, error, sizeof(error)));
+    CHECK(model->interaction_count == 2 && model->interactions[0].expires_ms == 17500);
+    CHECK(!strcmp(model->interactions[0].preview, "echo test"));
+    interaction_snapshot(116000, interactions);
+    CHECK(live_source_tick(&source, model, PATH, 16000, 116000, error, sizeof(error)));
+    CHECK(model->interactions[0].expires_ms == 17500);
+    snprintf(interactions, sizeof(interactions), "[%s,%s]", question, approval);
+    interaction_snapshot(117000, interactions);
+    CHECK(live_source_tick(&source, model, PATH, 17000, 117000, error, sizeof(error)));
+    CHECK(model->interactions[1].expires_ms == 17500 && !model->interactions[0].expires_ms);
+    CHECK(!live_source_expire(&source, model, 17499));
+    CHECK(live_source_expire(&source, model, 17500));
+    CHECK(model->interaction_count == 1 && model->interactions[0].is_question && model->sessions[1].connected);
+
+    snprintf(interactions, sizeof(interactions), "[{\"remaining_ms\":200,%s,%s]", approval + 1, question);
+    interaction_snapshot(118000, interactions);
+    CHECK(live_source_tick(&source, model, PATH, 18200, 118200, error, sizeof(error)));
+    CHECK(model->interaction_count == 1 && model->interactions[0].is_question);
+    const char *bad_ttl[] = {"0", "-1", "0.5", "25001", "null", "\"500\""};
+    for (size_t i = 0; i < sizeof(bad_ttl) / sizeof(bad_ttl[0]); ++i) {
+        snprintf(interactions, sizeof(interactions), "[{\"remaining_ms\":%s,%s]", bad_ttl[i], approval + 1);
+        uint64_t now = 19000 + 1000 * i;
+        interaction_snapshot(100000 + now, interactions);
+        CHECK(live_source_tick(&source, model, PATH, now, 100000 + now, error, sizeof(error)));
+        CHECK(!model->interaction_count && model->sessions[1].connected);
+    }
+}
+
+static void tool_history(agent_model_t *model)
+{
+    char error[256];
+    const char json[] = "{\"generated_at_ms\":100000,\"sessions\":["
+        "{\"agent\":\"codex\",\"session_id\":\"cx-1\",\"state\":\"working\",\"connected\":true,\"demo\":false,"
+        "\"tool_count\":9,\"last_tool\":\"Bash\",\"changed_files\":[\"ignored.py\"]},"
+        "{\"agent\":\"claude\",\"session_id\":\"cl-1\",\"state\":\"working\",\"connected\":true,\"demo\":false,"
+        "\"tool_count\":6,\"last_tool\":\"Bash\",\"detail\":\"git status\","
+        "\"last_outcome\":{\"status\":\"failed\",\"duration_ms\":3518},"
+        "\"changed_files\":[\"src/测试.c\",\"src/main.c\"],\"previous_tools\":["
+        "{\"name\":\"Edit\",\"preview\":\"src/测试.c\",\"outcome\":{\"status\":\"ok\",\"duration_ms\":0}},"
+        "{\"name\":\"AskUserQuestion\",\"outcome\":{\"status\":\"ok\",\"duration_ms\":-1}}],"
+        "\"last_completed_ms\":99000,\"context\":{\"samples\":[0,80,20],\"compacting\":false,\"before\":80,\"after\":20},"
+        "\"workers\":[{\"id\":\"a0123456789abcdef1234567\",\"role\":\"Explore\",\"state\":\"thinking\","
+        "\"tool\":\"Read\",\"preview\":\"src/main.c\",\"elapsed_seconds\":17}]},"
+        "{\"agent\":\"claude\",\"session_id\":\"cl-2\",\"state\":\"done\",\"connected\":true,\"demo\":false,"
+        "\"workers\":[{\"id\":\"bad\"}],\"context\":{\"samples\":[101],\"compacting\":false},"
+        "\"changed_files\":[\"part.c\",false],\"last_outcome\":{\"status\":\"other\",\"duration_ms\":16},"
+        "\"tool_count\":1,\"last_tool\":\"Read\",\"previous_tools\":[{\"name\":\"Write\"}]}]}";
+    CHECK(agent_source_parse_json(model, json, 100, true, NULL, error, sizeof(error)));
+    const agent_session_t *session = &model->sessions[1];
+    CHECK(!model->sessions[0].tool_count && !model->sessions[0].last_tool[0]);
+    CHECK(session->tool_count == 6 && !strcmp(session->last_tool, "Bash") && session->previous_count == 2);
+    CHECK(session->changed_count == 2 && !strcmp(session->changed_files[0], "src/测试.c"));
+    CHECK(!model->sessions[0].changed_count && !model->sessions[2].changed_count);
+    CHECK(session->last_outcome.status == AGENT_RESULT_FAILED && session->last_outcome.duration_known &&
+          session->last_outcome.duration_ms == 3518);
+    CHECK(session->previous_tools[0].outcome.status == AGENT_RESULT_OK &&
+          session->previous_tools[0].outcome.duration_known && !session->previous_tools[0].outcome.duration_ms);
+    CHECK(!session->previous_tools[1].outcome.duration_known);
+    CHECK(model->sessions[2].last_outcome.status == AGENT_RESULT_UNKNOWN);
+    CHECK(session->context.count == 3 && session->context.samples[0] == 0 && session->context.has_after &&
+          session->context.before == 80 && session->context.after == 20);
+    CHECK(session->worker_count == 1 && !strcmp(session->workers[0].role, "Explore") &&
+          !strcmp(session->workers[0].preview, "src/main.c") && session->workers[0].elapsed_seconds == 17);
+    CHECK(session->last_completed_ms == 99000 && model->generated_at_ms == 100000);
+    CHECK(!model->sessions[2].context.count && !model->sessions[2].worker_count);
+    CHECK(!strcmp(session->previous_tools[0].preview, "src/测试.c") && !session->previous_tools[1].preview[0]);
+    CHECK(model->sessions[2].tool_count == 1 && !model->sessions[2].previous_count);
+    char invalid[sizeof(json)];
+    strcpy(invalid, json);
+    *strstr(invalid, "6,") = '0';
+    CHECK(agent_source_parse_json(model, invalid, 100, true, NULL, error, sizeof(error)));
+    CHECK(!session->tool_count && !session->last_tool[0] && !session->previous_count && !strcmp(session->detail, "git status"));
+    CHECK(!session->changed_count && session->last_outcome.status == AGENT_RESULT_UNKNOWN);
+}
+
+static void staged_live_frames(agent_model_t *active, agent_model_t *scratch)
+{
+    const char *full = "{\"generated_at_ms\":100000,\"sessions\":["
+        "{\"agent\":\"codex\",\"session_id\":\"cx\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"claude\",\"session_id\":\"cc\",\"state\":\"working\",\"connected\":true,\"demo\":false,"
+        "\"last_tool\":\"Edit\",\"tool_count\":2,\"changed_files\":[\"src/view.c\"]},"
+        "{\"agent\":\"claude\",\"session_id\":\"cl\",\"state\":\"idle\",\"connected\":true,\"demo\":false}],"
+        "\"overflow_sessions\":[{\"agent\":\"claude\",\"session_id\":\"extra\",\"state\":\"thinking\","
+        "\"connected\":true,\"demo\":false}],\"interactions\":[{\"kind\":\"approval\","
+        "\"id\":\"0123456789abcdef0123456789abcdef\",\"session_id\":\"claude-0123456789abcdef01234567\","
+        "\"tool\":\"Bash\",\"project\":\"demo\",\"detail\":\"git status\",\"remaining_ms\":5000}]}";
+    const char *small = "{\"generated_at_ms\":101000,\"sessions\":["
+        "{\"agent\":\"claude\",\"session_id\":\"cc\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"codex\",\"session_id\":\"cx\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"claude\",\"session_id\":\"cl\",\"state\":\"done\",\"connected\":true,\"demo\":false}]}";
+    char invalid[1024], error[256];
+    snprintf(invalid, sizeof(invalid), "%s", small);
+    *strstr(invalid, "done") = 'z';
+    uint64_t generated;
+    live_source_t live;
+    live_source_init(&live, active, 0);
+    memset(scratch, 0xa5, sizeof(*scratch));
+    CHECK(agent_source_parse_live_frame(scratch, full, 10, &generated, error, sizeof(error)));
+    CHECK(live_source_accept(&live, active, scratch, generated, 0, 10));
+    active->selected = 1;
+    CHECK(active->session_count == 4 && active->interaction_count == 1 && active->sessions[1].changed_count == 1);
+    CHECK(!active->interactions[0].is_question && !active->interactions[0].question_count);
+    CHECK(active->interactions[0].expires_ms == 5010 && !active->interactions[1].id[0]);
+    CHECK(!active->sessions[4].session_id[0] && !active->token_history.available);
+    CHECK(!agent_source_parse_live_frame(scratch, invalid, 20, &generated, error, sizeof(error)));
+    CHECK(active->session_count == 4 && active->interactions[0].expires_ms == 5010);
+    CHECK(agent_source_parse_live_frame(scratch, small, 30, &generated, error, sizeof(error)));
+    CHECK(!live_source_accept(&live, active, scratch, 99999, 0, 30));
+    CHECK(active->sessions[1].changed_count == 1 && active->interaction_count == 1);
+    CHECK(live_source_accept(&live, active, scratch, generated, 0, 30));
+    CHECK(active->selected == 0 && active->session_count == 3 && !active->interaction_count);
+    CHECK(!active->sessions[3].session_id[0] && !active->interactions[0].detail[0]);
+    CHECK(!active->sessions[0].changed_count && !active->sessions[1].changed_count && !active->sessions[1].last_tool[0]);
 }
 
 int main(void)
 {
-    char error[512]; agent_model_t model, original; live_source_t source;
+    static agent_model_t model, original;
+    char error[512];
+    live_source_t source;
+    staged_live_frames(&model, &original);
+    tool_history(&model);
     CHECK(demo_source_load(&model, AGENT_MIXED_FIXTURE, 100, error, sizeof(error)));
     CHECK(agent_model_session_count(&model) == AGENT_SESSION_COUNT);
     CHECK(model.sessions[0].agent==AGENT_CODEX && model.sessions[1].agent==AGENT_CLAUDE);

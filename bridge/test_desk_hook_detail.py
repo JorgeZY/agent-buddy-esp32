@@ -29,6 +29,27 @@ class ClaudeDetailTests(unittest.TestCase):
                 self.assertNotIn("tool_input", payload)
                 self.assertNotIn("PRIVATE_", json.dumps(payload))
 
+    def test_denied_batch_matches_expanded_path_without_exposing_payload_or_use_id(self):
+        for cwd, relative, absolute in (
+            (r"E:\work\desk", r"src/../file.txt", r"E:\work\desk\file.txt"),
+            ("/home/me/desk", "./file.txt", "/home/me/desk/file.txt"),
+        ):
+            with self.subTest(cwd=cwd):
+                common = {"session_id": "demo", "prompt_id": "prompt", "cwd": cwd}
+                call = {"tool_name": "Write", "tool_use_id": "PRIVATE_ID",
+                        "tool_input": {"file_path": absolute, "content": "PRIVATE_CONTENT"}}
+                before = sanitize_event({**common, **call, "hook_event_name": "PreToolUse"})
+                self.assertEqual(before["tool_preview"], absolute)
+                call["tool_input"]["file_path"] = relative
+                batch = sanitize_event({**common, "hook_event_name": "PostToolBatch", "tool_calls": [call]})
+                self.assertEqual(batch["completed_tool_inputs"], [before["tool_input_id"]])
+                self.assertEqual(batch["completed_tool_uses"], [before["tool_use_id"]])
+                self.assertNotIn("PRIVATE", json.dumps(batch))
+                self.assertNotIn("file.txt", json.dumps(batch))
+                call["tool_input"]["content"] = "different"
+                other = sanitize_event({**common, **call, "hook_event_name": "PermissionRequest"})
+                self.assertNotEqual(before["tool_input_id"], other["tool_input_id"])
+
     def test_edit_preview_uses_the_path_without_file_contents(self):
         payload = sanitize_event({
             "session_id": "test-session", "hook_event_name": "PreToolUse", "tool_name": "Edit",
