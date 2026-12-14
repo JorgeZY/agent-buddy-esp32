@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flasher import engine, packages
+from flasher.tests.fixtures import sample_images
 from flasher.images import (FLASH_SIZE, MAX_FLASH, OFFSET, SECTOR, TABLE, TABLE_SIZE,
                             Blocked, Part, Plan, address, inspect_image, partitions, sha)
 
@@ -35,7 +36,7 @@ def layout_with(table, index, *, start=None, size=None, flags=None):
 class TestImages(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app, cls.full = engine.load_firmware()
+        cls.app, cls.full = sample_images()
         cls.table = cls.full[TABLE:TABLE+TABLE_SIZE]
         cls.boot = cls.full[:inspect_image(cls.full).length]
         cls.new = change_app(cls.app)
@@ -62,14 +63,14 @@ class TestImages(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(Blocked):
                 address(text)
 
-    def test_local_unchanged_and_new_apps_are_independent_of_pinned_images(self):
+    def test_multiple_local_applications_can_be_imported(self):
         for binary in (self.app, self.new):
             selected, = packages.load(self.file("新版本应用.bin", binary))
             self.assertEqual(selected.kind, "app")
             self.assertEqual(selected.parts[0].address, OFFSET)
             self.assertEqual(selected.parts[0].data, binary)
             self.check(selected)
-        self.assertNotEqual(sha(self.new), engine.APP_SHA)
+        self.assertNotEqual(sha(self.new), sha(self.app))
 
     def test_snapshot_is_not_replaced_after_selection(self):
         p = self.file("app.bin", self.new)
@@ -124,7 +125,7 @@ class TestImages(unittest.TestCase):
     def test_layout_validation_and_different_valid_layout(self):
         app = Plan("app", (Part(OFFSET, "app.bin", self.new),))
         changed = layout_with(self.table, 2, size=0x200000)
-        self.assertNotEqual(sha(changed), engine.TABLE_SHA)
+        self.assertNotEqual(sha(changed), sha(self.table))
         self.check(app, changed)
         for bad in (bytes(TABLE_SIZE), self.table[:66], self.table[:-1].replace(b"app0", b"app1"),
                     layout_with(self.table, 2, size=0x100000), layout_with(self.table, 2, flags=1),

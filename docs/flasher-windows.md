@@ -1,24 +1,26 @@
 # Agent Desk Windows 刷写工具
 
-**v0.4.0 支持自己选固件。** 保存一份 [AgentDeskFlasher.exe](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/AgentDeskFlasher.exe) 即可离线使用。后续发布兼容的 ESP32-S3 固件时，只需要下载固件包。新文件不会替换内置的 Agent Desk v0.3.0。
+**Windows x64 刷写工具 v0.5.1** 每次启动都显示「尚未选择固件」。版本号仅表示工具版本。工具不内置设备固件，也不会自动加载同目录文件或上次方案。未选择文件时可以检测设备、备份整片 Flash。
 
-- [单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/AgentDeskFlasher.exe) 适合已有桥接和自己编译固件的电脑。启动时会将运行库解压到临时目录。
-- [Windows x64 整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-jc4827w543c-windows-x64.zip) 包含工具、JC4827W543C 固件和桥接。完整解压，保留 `_internal`，双击根目录的 `AgentDeskFlasher.exe`。
-- [独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-jc4827w543c-firmware.zip) 可以直接在「选择固件」中打开。仅更换电脑时，已有 v0.3.0 的屏幕可以直接配置[桥接程序](bridge-windows.md)。
+- [整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-jc4827w543c-windows-x64.zip) 包含刷写工具、独立的 `firmware` 文件夹和桥接。完整解压，保留两个 `_internal` 文件夹，双击根目录的 `AgentDeskFlasher.exe`。
+- [单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/AgentDeskFlasher.exe) 可配合你自己准备的固件使用。启动时会将运行库解压到临时目录。
+- [独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-jc4827w543c-firmware.zip) 适用于 JC4827W543C 4 MB 版，可在「选择固件」中直接打开。
 
-两个版本都无需另装 Python、Arduino IDE 或 Flash Download Tool。EXE 未做代码签名。公司电脑上请遵守软件和外设管理要求，遇到拦截请让 IT 根据[哈希值](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/SHA256SUMS.txt)和源码核对。以下截图使用模拟端口和示例数据。
+两种刷写工具均无需另装 Python、Arduino IDE 或 Flash Download Tool。EXE 未做代码签名。公司电脑上请遵守软件和外设管理要求，遇到拦截请让 IT 根据[哈希值](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/SHA256SUMS.txt)和源码核对。以下截图使用模拟端口和示例数据。
 
-![选择外部应用后，先核对端口、地址和设备](images/agent-desk-flasher.png)
+![启动时未选择固件，可以先检测设备和备份](images/agent-desk-flasher.png)
 
 ## 已有屏幕升级
 
 1. 先退出桥接、Flash Download Tool 和串口监视器。用 USB 数据线连接屏幕，选择对应的 COM 口，必要时按 F5 刷新。波特率可选 115200、230400、460800、921600，建议从默认的 115200 开始。
-2. 点击 **选择固件** 或按 Ctrl+O，打开新固件 ZIP，选 **应用升级**。也可直接选择应用 BIN，或把一个文件拖到 EXE 图标上启动。确认界面显示的是所选文件、大小、地址和 SHA-256 前缀。未选文件时使用内置 v0.3.0。
+2. 点 **选择固件** 或按 Ctrl+O，打开下载的整合包原 ZIP 或独立固件 ZIP。已有相同分区布局时选 **应用升级**。也可直接选择解压后的 `firmware/upgrade_0x10000/` 中的应用 BIN。核对文件、大小、地址和 SHA-256 前缀。
 3. 点 **检测设备**。检测会短暂重启屏幕，仅读取芯片、容量、分区和目标区域摘要。工具可以识别 ESP32-S3，屏幕型号和引脚配置需要自行核对。显示「所选内容已一致」时，可跳过刷写。
 4. 核对 COM 口、设备尾号和写入范围，点击 **备份并升级** 并确认。等到出现「写入与校验完成」，期间保持供电和 USB 连接。写后校验只确认 Flash 内容，仍需观察屏幕是否启动。必要时松开 BOOT 后短按 RST。
-5. 关闭刷写工具，再打开桥接。新电脑初次配置 Claude Code 时，在 `agent-desk-bridge` 目录运行 `.\AgentDeskBridge.exe --install-claude-hooks`，重启 Claude Code 后双击桥接程序。
+5. 关闭刷写工具，按[桥接升级说明](bridge-windows.md#主要使用-claude-code-cli)完整替换桥接目录。使用 Claude Code 时，在新目录运行 `.\AgentDeskBridge.exe --install-claude-hooks`，重启 Claude Code，再启动桥接并选择串口。
 
 ![从同一个发行 ZIP 选择应用升级或合并镜像](images/agent-desk-flasher-choice.png)
+
+![手动导入应用并检测设备后，可备份并升级](images/agent-desk-flasher-loaded.png)
 
 ## 选择文件和方式
 
@@ -33,7 +35,7 @@
 
 应用 BIN 和合并 BIN 依据内部镜像结构识别。Agent Desk 发行 ZIP 中同时存在两种镜像时会弹出选择框。普通压缩包请先解压后选 BIN 或清单。仅使用来源可信且符合板型的文件，校验和只能验证内容一致性。
 
-**兼容范围**　Windows x64，ESP32-S3，4 / 8 / 16 / 32 MiB Flash，标准 ESP-IDF 分区表位于 `0x8000`。内置升级要求原版分区表，内置「完整重装」只用于 JC4827W543C 4 MB 版。外部方案按实际分区、容量和镜像检查。工具不会自动切换 OTA 启动槽，也不会改变镜像中的 SPI 参数。使用其他芯片、非标准布局或加密镜像时，请使用匹配的工具。启用安全启动、Flash 加密或安全下载的设备会被拒绝。
+**兼容范围**　Windows x64，ESP32-S3，4 / 8 / 16 / 32 MiB Flash，标准 ESP-IDF 分区表位于 `0x8000`。工具按设备的实际分区、容量和所选镜像检查。发行包内的合并镜像仅用于 JC4827W543C 4 MB 版。工具不会自动切换 OTA 启动槽，也不会改变镜像中的 SPI 参数。使用其他芯片、非标准布局或加密镜像时，请使用匹配的工具。启用安全启动、Flash 加密或安全下载的设备会被拒绝。
 
 ## 自定义多文件方案
 
@@ -53,7 +55,7 @@
 - **JSON 跟随编译结果**　保存到所有 BIN 所在的共同目录或其上级目录。JSON 只记录模式、相对路径和地址。以后重新编译到同一路径，在窗口中按 **Ctrl+R** 重新载入，或下次直接打开 JSON。文件名变化时可以「替换文件」后再保存。
 - **ZIP 固定一个版本**　包含本次选择的全部 BIN、地址和校验值。原文件改变也不会影响 ZIP。把 ZIP 和 EXE 一起带到另一台电脑即可。直接从 ZIP 导入的文件只能另存为 ZIP，若想跟随本地编译，先解压并选择本地 BIN。
 
-每次载入保留当时的文件内容。磁盘文件之后改变，工具仍使用本次载入的版本，直到重新载入。每次重新载入、改动方案、换串口或调整波特率都要重新检测。文件载入失败会禁用写入，需重新选择有效文件，或明确点击「使用内置固件」。
+每次载入保留当时的文件内容。磁盘文件之后改变，工具仍使用本次载入的版本，直到重新载入。每次重新载入、改动方案、换串口或调整波特率都要重新检测。文件载入失败时，旧方案失效，写入被禁用。重新选择有效文件，或点击 **清除选择** 回到只检测和备份的状态。
 
 ![保存包含镜像的 ZIP 或记录相对路径的 JSON](images/agent-desk-flasher-save.png)
 
@@ -62,7 +64,7 @@
 - 检测后可以点 **仅备份**，将整片 Flash 保存到本机。每次写入前也会自动备份。工具在 `%LOCALAPPDATA%\AgentDesk\Flasher\Backups` 下为每次操作建立单独的目录，点击 **打开备份** 即可查看。
 - 请完整保留 `backup.json` 和 `flash-0x0.bin`。备份可能含有私密设置，请妥善保管。分享排障日志前先检查内容。工具不会上传固件、备份或日志。
 - 恢复时点击 **恢复备份**，选择原目录中的 `backup.json`。工具检查镜像长度、校验值、芯片身份和容量。重新检测后选 **备份并恢复**，输入「恢复」确认。恢复前会另外备份当前内容。旧版工具产生的 4 MiB 备份只恢复其覆盖范围。
-- 重新连接时会核对设备身份、容量、方案和分区。备份失败会中止写入。外部方案只写有差异的区域，保留末尾扇区中未指定的字节，然后校验摘要并逐字节回读。断连后不会自动换端口续写。
+- 重新连接时会核对设备身份、容量、方案和分区。备份失败会中止写入。工具只写有差异的区域，保留末尾扇区中未指定的字节，然后校验摘要并逐字节回读。断连后不会自动换端口续写。
 
 ![只允许在原设备上恢复备份](images/agent-desk-flasher-restore.png)
 

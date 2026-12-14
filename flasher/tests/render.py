@@ -10,7 +10,8 @@ from unittest.mock import patch
 from PIL import Image
 from flasher import editor, engine
 from flasher.gui import App, Port
-from flasher.images import Part, Plan, inspect_image
+from flasher.images import FLASH_SIZE, OFFSET, TABLE, TABLE_SIZE, Part, Plan, inspect_image, sha
+from flasher.tests.fixtures import sample_images
 
 user32, gdi = ctypes.windll.user32, ctypes.windll.gdi32
 
@@ -58,13 +59,17 @@ def examples(output, scale):
     output.mkdir(exist_ok=True, parents=True)
     win.update()
     time.sleep(.1)
-    dev = engine.Device("COM4", "02:00:00:00:17:A2", engine.FLASH_SIZE, engine.TABLE_SHA)
+    app_bin, full_bin = sample_images()
+    app = Plan("app", (Part(OFFSET, "app.bin", app_bin, Path("app.bin")),))
+    dev = engine.Device("COM4", "02:00:00:00:17:A2", FLASH_SIZE,
+                        sha(full_bin[TABLE:TABLE + TABLE_SIZE]), app.token)
     ui.log("以下为界面演示数据，未连接开发板。")
     grab(win, output / "ready.png")
+    ui.set_plan(app, Path("app.bin"))
     ui.log(dev.label + " · 分区匹配")
     ui.finish(engine.Result(dev, "probe"))
     grab(win, output / "checked.png")
-    ui.start("upgrade")
+    ui.start("external")
     ui.events.put(("log", "备份已保存并校验 · flash-0x0.bin"))
     ui.events.put(("phase", ("write", "正在写入 0x10000，请勿断电或拔线")))
     ui.events.put(("progress", 67))
@@ -72,7 +77,7 @@ def examples(output, scale):
     ui._drain()
     grab(win, output / "writing.png")
     ui.log("设备摘要及逐字节回读校验通过。")
-    ui.finish(engine.Result(dev, "upgrade"))
+    ui.finish(engine.Result(dev, "external"))
     grab(win, output / "done.png")
     ui.text.configure(state="normal")
     ui.text.delete("1.0", "end")
@@ -84,8 +89,6 @@ def examples(output, scale):
                              "PermissionError · Access is denied", False)))
     ui._drain()
     grab(win, output / "failure.png")
-    app_bin, full_bin = engine.load_firmware()
-    app = Plan("app", (Part(engine.OFFSET, engine.APP, app_bin, Path(engine.APP)),))
     plan = Plan("custom", (
         Part(0, "bootloader.bin", full_bin[:inspect_image(full_bin).length]),
         Part(0x8000, "partitions.bin", full_bin[0x8000:0x8c00]),
@@ -96,7 +99,7 @@ def examples(output, scale):
     ui.text.delete("1.0", "end")
     ui.text.configure(state="disabled")
     ui.log("以下为界面演示数据，未连接开发板。")
-    ui.set_plan(app, Path(engine.APP))
+    ui.set_plan(app, Path("app.bin"))
     ui.finish(engine.Result(dev, "probe"))
     grab(win, output / "external.png")
     ui.set_plan(plan)
@@ -119,7 +122,7 @@ def examples(output, scale):
     with patch("flasher.editor._show", shot("confirm.png")):
         editor.confirm(ui, plan, dev)
     with patch("flasher.editor._show", shot("choice.png")):
-        editor.choose(ui, [app, Plan("merged", (Part(0, engine.FULL, full_bin),))])
+        editor.choose(ui, [app, Plan("merged", (Part(0, "merged.bin", full_bin),))])
     with patch("flasher.editor._show", shot("save.png")):
         editor.save_format(ui, app)
     with patch("flasher.editor._show", shot("restore.png")):

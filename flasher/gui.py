@@ -10,7 +10,7 @@ import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from flasher import editor, engine, packages
 from flasher.images import BAUDS, TITLES, Plan, size_text
@@ -137,8 +137,8 @@ class App:
         title.pack(side="left")
         self.label(title, "Agent Desk", 23, INK, True).pack(anchor="w")
         self.label(title, f"ESP32-S3   /   固件刷写工具  v{engine.VERSION}", 13, MUTED).pack(anchor="w")
-        self.use_default = self.button(head, "使用内置固件", lambda: self.set_plan(None))
-        self.use_default.pack(side="right")
+        self.clear_btn = self.button(head, "清除选择", lambda: self.set_plan(None))
+        self.clear_btn.pack(side="right")
         self.export = self.button(head, "保存方案…", self.save_plan)
         self.export.pack(side="right", padx=px(8))
         self.restore = self.button(head, "恢复备份…", self.pick_backup)
@@ -177,7 +177,7 @@ class App:
         source.pack(fill="x", pady=(0, px(12)))
         self.customize = self.button(source, "自定义地址…", self.edit_plan)
         self.customize.pack(side="right")
-        self.browse = self.button(source, "选择固件…", self.pick_file)
+        self.browse = self.button(source, "选择固件…", self.pick_file, True)
         self.browse.pack(side="right", padx=px(9))
         self.reload_btn = self.button(source, "重新载入", self.reload)
         self.source_title = self.label(source, "", 15, INK, True, anchor="w")
@@ -202,10 +202,8 @@ class App:
         self.rail.bind("<Configure>", lambda _: self.draw_rail())
         foot = tk.Frame(pane, bg=WHITE)
         foot.pack(fill="x")
-        self.install = self.button(foot, "完整重装…", self.full_install)
-        self.install.pack(side="right")
         self.backup_btn = self.button(foot, "仅备份", self.only_backup)
-        self.backup_btn.pack(side="right", padx=px(8))
+        self.backup_btn.pack(side="right")
         self.status = self.label(foot, "", 13, MUTED, anchor="w")
         self.status.pack(side="left", expand=True, fill="x")
 
@@ -284,7 +282,7 @@ class App:
 
     def show_plan(self):
         if self.load_failed:
-            title, details = "未载入固件", "请重新选择有效文件，或明确切换回内置固件。"
+            title, details = "未载入固件", "请重新载入、选择其他文件，或清除选择。"
         elif self.plan:
             plan = self.plan
             first = plan.parts[0]
@@ -299,8 +297,8 @@ class App:
             digest = f"方案 {plan.token[:12]}" if len(plan.parts) > 1 else f"SHA-256 {first.digest[:12]}"
             details = f"{location}    ·    {size_text(plan.total)}    ·    {digest}"
         else:
-            title = f"内置固件   ·   Agent Desk v{engine.FIRMWARE}"
-            details = f"{engine.BOARD}   /   选择本地 BIN、ZIP 或 JSON 即可切换"
+            title = "尚未选择固件"
+            details = "支持 BIN、ZIP、JSON，也可自定义多个文件的写入地址。"
         self.source_title.configure(text=title, fg=RED if self.load_failed else INK)
         self.source_details.configure(text=details)
 
@@ -316,7 +314,7 @@ class App:
             for p in plan.parts:
                 self.log(f"0x{p.address:X}  {p.name}  ·  SHA-256 {p.digest[:16]}…")
         else:
-            self.log(f"已选择内置 Agent Desk v{engine.FIRMWARE}。")
+            self.log("已清除选择和检测结果。")
 
     def _file_op(self, path: Path, saving=False):
         if self.busy:
@@ -447,7 +445,7 @@ class App:
         self.summary.configure(text=title, fg=INK)
         self.hint.configure(text=hint)
         self.status.configure(text="先检测，再核对设备与写入范围。" if self.plan or self.load_failed
-                              else "默认仅更新应用，保留设置。检测通过后才能写入。")
+                              else "未选择固件，仅可检测设备和备份。")
         self.controls()
 
     def controls(self):
@@ -455,12 +453,12 @@ class App:
         self.baud.configure(state="disabled" if self.busy else "readonly")
         for control in (self.rescan, self.manual_btn, self.restore, self.browse, self.customize, self.reload_btn):
             control.configure(state="disabled" if self.busy else "normal")
-        self.use_default.configure(state="normal" if not self.busy and (self.plan or self.load_failed) else "disabled")
+        self.clear_btn.configure(state="normal" if not self.busy and (self.plan or self.load_failed) else "disabled")
         self.export.configure(state="normal" if not self.busy and self.plan and self.plan.kind != "restore"
                               else "disabled")
         dev = self.detected
         allowed = bool(self.port) and not self.busy and not self.load_failed
-        action = "备份并升级" if dev and dev.compatible else "检测设备"
+        action = "重新检测" if dev else "检测设备"
         if dev and self.plan:
             action = {"app": "备份并升级", "merged": "备份并重装", "custom": "备份并写入",
                       "restore": "备份并恢复"}[self.plan.kind]
@@ -469,49 +467,25 @@ class App:
         self.action.configure(text="处理中…" if self.busy else action,
                               state="normal" if allowed else "disabled", bg=BLUE if allowed else "#98abca")
         self.backup_btn.configure(state="normal" if dev and allowed else "disabled")
-        full = dev and dev.capacity == engine.FLASH_SIZE and allowed and not self.plan
-        self.install.configure(state="normal" if full else "disabled")
         if self.input_file and not self.reload_btn.winfo_manager():
             self.reload_btn.pack(side="right", before=self.source_title)
         elif not self.input_file and self.reload_btn.winfo_manager():
             self.reload_btn.pack_forget()
-        if self.plan and self.install.winfo_manager():
-            self.install.pack_forget()
-        elif not self.plan and not self.install.winfo_manager():
-            self.install.pack(side="right", before=self.backup_btn)
 
     def primary(self):
         if self.busy or not self.port or self.load_failed:
             return
-        dev = self.detected
-        if not dev or (not self.plan and not dev.compatible) or self.current:
+        if not self.detected or not self.plan or self.current:
             self.start("probe")
-            return
-        if self.plan:
-            if editor.confirm(self, self.plan, dev):
-                self.start("external")
-            return
-        manual = "\n手动模式下，请先让屏幕再次进入下载模式。" if self.manual.get() else ""
-        if messagebox.askokcancel("确认升级", f"{dev.label}\n\n请确认这块屏幕是 {engine.BOARD}。"
-                                  f"\n程序将先备份，再更新至 v{engine.FIRMWARE}，保留设备设置。"
-                                  f"\n开始后请勿断电或拔线。{manual}", default="cancel", parent=self.window):
-            self.start("upgrade")
+        elif editor.confirm(self, self.plan, self.detected):
+            self.start("external")
 
-    def full_install(self):
-        dev = self.detected
-        if self.busy or self.plan or self.load_failed or not dev or dev.capacity != engine.FLASH_SIZE:
+    def start(self, mode: engine.Mode):
+        if self.busy or self.load_failed or not self.port:
             return
-        prompt = f"{dev.label}\n仅限 {engine.BOARD} 4 MB 新板或整机恢复。"
-        prompt += "\n此操作会备份并覆盖全部固件、分区和设备设置。\n普通升级请取消。"
-        if self.manual.get():
-            prompt += "\n手动模式下，请再次进入下载模式。"
-        answer = simpledialog.askstring("完整重装 · 会清空所有数据", prompt + "\n\n确认重装请输入「重装」",
-                                        parent=self.window)
-        if answer == "重装":
-            self.start("install")
-
-    def start(self, mode):
-        if self.busy or self.load_failed:
+        if mode != "probe" and not self.detected:
+            return
+        if mode == "external" and (not self.plan or self.current):
             return
         self.busy = True
         self.closing_hint = False
@@ -521,8 +495,7 @@ class App:
         self.draw_rail()
         self.summary.configure(text="正在连接设备", fg=INK)
         self.hint.configure(text="正在核对任务信息，请保持 USB 连接。")
-        verb = {"probe": "只读检测", "upgrade": "保留设置升级", "install": "完整重装",
-                "external": "外部方案", "backup": "只读备份"}[mode]
+        verb = {"probe": "只读检测", "external": "写入所选方案", "backup": "只读备份"}[mode]
         self.log(f"{verb} · {self.port} · {self.baud.get()} · " + ("手动连接" if self.manual.get() else "自动连接"))
         self.status.configure(text="正在准备…")
         args = (self.events, self.root, self.port, mode, self.detected if mode != "probe" else None,
@@ -549,7 +522,8 @@ class App:
                     if chosen:
                         self.set_plan(chosen, path)
                     else:
-                        self.status.configure(text="取消载入，仍使用之前的方案。")
+                        self.selected()
+                        self.status.configure(text="已取消载入，保留原方案，请重新检测。" if self.plan else "已取消载入，未选择固件。")
                 elif kind == "saved":
                     self.log(f"已保存并校验方案 · {data.name}", "ok")
                     if data.suffix.lower() == ".json":
@@ -610,24 +584,19 @@ class App:
         dev = result.device
         if result.mode == "probe":
             self.detected = dev
-            self.current = result.skipped
-            eligible = bool(self.plan or dev.compatible)
-            self.step = 1 if eligible else 0
-            self.step_state = "idle" if eligible else "error"
-            title = "设备检查通过" if eligible else "分区不匹配"
-            hint = dev.label
-            if self.plan:
-                hint += f"\n{TITLES[self.plan.kind]} · {len(self.plan.parts)} 个写入区域。请确认实际板型和固件来源。"
-            elif dev.compatible:
-                hint += "\n升级只写入应用区 0x10000。请确认实际板型为 JC4827W543C。"
+            self.current = bool(self.plan and result.skipped)
+            self.step, self.step_state = 1, "idle"
+            title, hint = "设备检查通过", dev.label
+            if not self.plan:
+                hint += "\n可直接备份。需要刷写时，请先选择固件并重新检测。"
+                status = "只读检测完成，未选择写入目标。"
+            elif self.current:
+                title = "所选内容已一致"
+                hint += "\n目标区域与固件摘要一致，无需重复刷写。"
+                status = "未改动设备数据。"
             else:
-                hint += ("\n已禁用升级。仅在确认是同型号新板或需要重装时，才选完整重装。"
-                         if dev.capacity == engine.FLASH_SIZE else "\n已禁用写入。请确认板型和原分区。")
-            status = "手动模式下，写入前请再次进入下载模式。" if self.manual.get() else "检测结束，尚未写入任何固件。"
-            if self.current:
-                title = "所选内容已一致" if self.plan else f"已是 v{engine.FIRMWARE}"
-                hint = dev.label + "\n目标区域与固件摘要一致，无需重复刷写。"
-                status = "未改动设备数据。确认屏幕正常启动后即可打开桥接。"
+                hint += f"\n{TITLES[self.plan.kind]} · {len(self.plan.parts)} 个写入区域。请确认实际板型和固件来源。"
+                status = "手动模式下，写入前请再次进入下载模式。" if self.manual.get() else "检测结束，尚未写入任何固件。"
         elif result.mode == "backup":
             self.detected = None
             self.step, self.step_state = 2, "idle"
@@ -637,9 +606,8 @@ class App:
         else:
             self.detected = None
             self.step, self.step_state = 4, "done"
-            title = "已是当前版本" if result.skipped else "写入与校验完成"
-            hint = ("所选区域已通过逐字节回读校验，请确认设备启动状态。" if self.plan else
-                    f"固件 v{engine.FIRMWARE} 已通过逐字节回读校验。确认屏幕启动后即可打开桥接。")
+            title = "所选内容已一致" if result.skipped else "写入与校验完成"
+            hint = "所选区域已通过逐字节回读校验，请确认设备启动状态。"
             status = "已跳过重复写入，备份保存在本机。" if result.skipped else "已保存刷写前备份，可在下方打开。"
         if not result.reset_ok:
             status = "自动复位失败，请按一下 RST 再继续。"

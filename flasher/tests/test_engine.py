@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from flasher import engine as e
+from flasher import engine as e, packages
+from flasher.images import OFFSET, Part, Plan
+from flasher.tests.fixtures import sample_images
 
 
 class MemoryPort:
@@ -55,9 +57,11 @@ class MemoryPort:
 class TestEngine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app, cls.full = e.load_firmware()
+        cls.app, cls.full = sample_images()
+        cls.plan = Plan("app", (Part(OFFSET, "app.bin", cls.app),))
+        cls.layout = e.sha(cls.full[e.TABLE:e.TABLE + e.TABLE_SIZE])
         cls.old = bytearray(cls.full)
-        cls.old[e.OFFSET+300] ^= 1
+        cls.old[OFFSET+300] ^= 1
         cls.old[0x9000:0x9010] = b"previous-setting"
 
     def setUp(self):
@@ -66,7 +70,7 @@ class TestEngine(unittest.TestCase):
         self.root = Path(tmp.name) / "测试 桌面" / "备份"
         self.events = []
         self.port = MemoryPort(self.old)
-        self.expected = e.Device("COM4", self.port.mac, self.port.capacity, e.TABLE_SHA)
+        self.expected = e.Device("COM4", self.port.mac, self.port.capacity, self.layout, self.plan.token)
         self.job = self.new()
 
     def new(self):
@@ -76,26 +80,36 @@ class TestEngine(unittest.TestCase):
         return [a for a in self.port.actions if a[0] == "write"]
 
     def run_upgrade(self):
-        return self.job.run(self.port, "COM4", "upgrade", self.expected)
+        return self.job.run(self.port, "COM4", "external", self.expected, plan=self.plan)
 
     def test_probe_is_read_only(self):
-        result = self.job.run(self.port, "COM4", "probe", manual=True)
+        result = self.job.run(self.port, "COM4", "probe", manual=True, plan=self.plan)
         self.assertEqual(result.device, self.expected)
         self.assertEqual(self.port.actions, [("connect", "COM4", True),
                                            ("read", e.TABLE, e.TABLE_SIZE),
-                                           ("digest", e.OFFSET, len(self.app)), ("close", True)])
+                                           ("digest", OFFSET, len(self.app)), ("close", True)])
         self.assertFalse(result.skipped)
+        self.assertFalse(self.root.exists())
+
+    def test_probe_without_plan_only_reads_identity_and_partition_table(self):
+        detected = self.job.run(self.port, "COM4", "probe")
+        self.assertEqual(detected.device.plan_token, "")
+        self.assertFalse(detected.skipped)
+        self.assertEqual(self.port.actions, [("connect", "COM4", False),
+                                             ("read", e.TABLE, e.TABLE_SIZE), ("close", True)])
+        with self.assertRaisesRegex(e.Blocked, "方案已变化"):
+            self.new().run(self.port, "COM4", "external", detected.device, plan=self.plan)
         self.assertFalse(self.root.exists())
 
     def test_upgrade_preserves_settings_and_verifies(self):
         result = self.run_upgrade()
         self.assertFalse(result.skipped)
         self.assertTrue(self.job.verified)
-        self.assertEqual(self.writes(), [("write", e.OFFSET, len(self.app))])
-        self.assertEqual(self.port.flash[:e.OFFSET], self.old[:e.OFFSET])
-        self.assertEqual(self.port.flash[e.OFFSET:], self.full[e.OFFSET:])
-        self.assertEqual(self.port.actions[-3:], [("verify", e.OFFSET, len(self.app)),
-                                                  ("read", e.OFFSET, len(self.app)), ("close", True)])
+        self.assertEqual(self.writes(), [("write", OFFSET, len(self.app))])
+        self.assertEqual(self.port.flash[:OFFSET], self.old[:OFFSET])
+        self.assertEqual(self.port.flash[OFFSET:], self.full[OFFSET:])
+        self.assertEqual(self.port.actions[-3:], [("verify", OFFSET, len(self.app)),
+                                                  ("read", OFFSET, len(self.app)), ("close", True)])
         self.assertEqual((self.job.backup / "flash-0x0.bin").read_bytes(), self.old)
         meta = json.loads((self.job.backup / "backup.json").read_text())
         self.assertEqual(meta["sha256"], e.sha(self.old))
@@ -106,7 +120,7 @@ class TestEngine(unittest.TestCase):
     def test_idempotent_and_distinct_backups(self):
         self.run_upgrade()
         second = self.new()
-        result = second.run(self.port, "COM4", "upgrade", self.expected)
+        result = second.run(self.port, "COM4", "external", self.expected, plan=self.plan)
         self.assertTrue(result.skipped)
         self.assertNotEqual(self.job.backup, second.backup)
         self.assertTrue(second.verified)
@@ -115,27 +129,28 @@ class TestEngine(unittest.TestCase):
     def test_wrong_partition_allows_probe_never_automatic_install(self):
         self.port.flash[e.TABLE] ^= 1
         dev = self.new().run(self.port, "COM4", "probe").device
-        self.assertFalse(dev.compatible)
+        self.assertNotEqual(dev.layout, self.layout)
         with self.assertRaisesRegex(e.Blocked, "分区表"):
-            self.job.run(self.port, "COM4", "upgrade", dev)
+            self.job.run(self.port, "COM4", "probe", plan=self.plan)
         self.assertFalse(self.writes())
         self.assertFalse(self.root.exists())
 
     def test_explicit_install_blank_board(self):
         self.port.flash[:] = b"\xff" * e.FLASH_SIZE
-        dev = self.new().run(self.port, "COM4", "probe").device
-        self.job.run(self.port, "COM4", "install", dev)
+        plan = Plan("merged", (Part(0, "full.bin", self.full),))
+        dev = self.new().run(self.port, "COM4", "probe", plan=plan).device
+        self.job.run(self.port, "COM4", "external", dev, plan=plan)
         self.assertEqual(self.writes(), [("write", 0, e.FLASH_SIZE)])
         self.assertEqual(self.port.flash, self.full)
         self.assertEqual((self.job.backup / "flash-0x0.bin").read_bytes(), b"\xff" * e.FLASH_SIZE)
 
     def test_bad_ports_modes_and_absent_probe(self):
-        for port, mode, target in [("COM4", "upgrade", None), ("COM4", "install", None),
-                                    ("COM5", "upgrade", self.expected), ("COM0", "probe", None),
+        for port, mode, target in [("COM4", "external", None), ("COM4", "backup", None),
+                                    ("COM5", "external", self.expected), ("COM0", "probe", None),
                                     ("COM4", "force", self.expected), ("socket://host:1", "probe", None)]:
             with self.subTest(port=port, mode=mode):
                 with self.assertRaises(e.Blocked):
-                    self.job.run(self.port, port, mode, target)
+                    self.job.run(self.port, port, mode, target, plan=self.plan)
         self.assertFalse(self.port.actions)
 
     def test_wrong_device_at_same_port(self):
@@ -145,30 +160,28 @@ class TestEngine(unittest.TestCase):
         self.assertFalse(self.writes())
         self.assertFalse(self.root.exists())
 
-    def test_small_chip_and_oversize_install(self):
-        self.port.capacity //= 2
-        with self.assertRaisesRegex(e.Blocked, "小于"):
-            self.job.run(self.port, "COM4", "probe")
-        self.port.capacity *= 4
-        dev = self.new().run(self.port, "COM4", "probe").device
-        with self.assertRaisesRegex(e.Blocked, "仅适用"):
-            self.job.run(self.port, "COM4", "install", dev)
+    def test_unsupported_capacity(self):
+        for size in (2, 6, 64):
+            self.port.capacity = size * 1024 * 1024
+            with self.subTest(size=size), self.assertRaisesRegex(e.Blocked, "容量"):
+                self.job.run(self.port, "COM4", "probe")
         self.assertFalse(self.writes())
 
     def test_bad_firmware_prevents_port_open(self):
         self.root.mkdir(parents=True)
-        (self.root / e.APP).write_bytes(b"damaged")
-        (self.root / e.FULL).write_bytes(self.full)
-        self.job.image_dir = self.root
+        path = self.root / "damaged.bin"
+        path.write_bytes(self.app[:-1] + bytes([self.app[-1] ^ 1]))
         with self.assertRaisesRegex(e.Blocked, "SHA-256"):
-            self.run_upgrade()
+            packages.load(path)
         self.assertFalse(self.port.actions)
 
-    def test_missing_firmware(self):
-        self.job.image_dir = self.root
-        with self.assertRaisesRegex(e.Blocked, "固件"):
-            self.run_upgrade()
+    def test_writing_without_import_and_legacy_modes_are_rejected(self):
+        for mode, plan in (("external", None), ("upgrade", None), ("install", None),
+                           ("upgrade", self.plan), ("install", self.plan)):
+            with self.subTest(mode=mode, plan=bool(plan)), self.assertRaisesRegex(e.Blocked, "导入"):
+                self.job.run(self.port, "COM4", mode, self.expected, plan=plan)
         self.assertFalse(self.port.actions)
+        self.assertFalse(self.root.exists())
 
     def test_local_backup_failure(self):
         with patch("flasher.engine.os.fsync", side_effect=OSError("Disk full")):
