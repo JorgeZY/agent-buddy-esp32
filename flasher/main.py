@@ -21,16 +21,17 @@ def main():
         if getattr(sys, "frozen", False) and icon.is_file():
             root.iconbitmap(default=str(icon))
         if test:
-            # Exercise the real bundled images, RAM loader, logger and Tk, never a serial port.
+            # Exercise the RAM loader, logger, Tk and optional user inputs, never a serial port.
             from esptool.cmds import StubFlasher
             from esptool.targets.esp32s3 import ESP32S3ROM
             from flasher import packages
-            from flasher.engine import Job, load_firmware
+            from flasher.engine import Job
             from flasher.esplink import Reporter
-            load_firmware()
             if not StubFlasher(ESP32S3ROM.__new__(ESP32S3ROM)).text:
                 raise RuntimeError("缺少 ESP32-S3 下载程序")
             ui = App(root, scanner=lambda: [])
+            if ui.plan is not None or ui.input_file is not None:
+                raise RuntimeError("未导入文件时不应有刷写方案")
             for path in map(Path, sys.argv[2:]):
                 for plan in packages.load(path):
                     ui.set_plan(plan, path)

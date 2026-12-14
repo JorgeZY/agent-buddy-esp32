@@ -4,12 +4,14 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 from flasher import editor, engine
 from flasher.gui import App, Port, redact
-from flasher.images import Part, Plan
+from flasher.images import OFFSET, TABLE, TABLE_SIZE, Part, Plan, sha
+from flasher.tests.fixtures import sample_images
 from flasher.tests.test_esplink import RAMStub
 from flasher.tests.test_images import change_app
 
@@ -32,8 +34,9 @@ class TestGui(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.ui.root = Path(tmp.name) / "中文 测试"
-        self.stub = RAMStub(engine.load_firmware()[1])
-        self.stub.memory[engine.OFFSET + 588] ^= 1
+        self.app, self.full = sample_images()
+        self.stub = RAMStub(self.full)
+        self.stub.memory[OFFSET + 588] ^= 1
         p = patch("flasher.esplink.cmds.connect_esp", return_value=self.stub)
         self.addCleanup(p.stop)
         self.connect = p.start()
@@ -60,6 +63,73 @@ class TestGui(unittest.TestCase):
         self.assertTrue(self.ui.combo.instate(["disabled"]))
         self.wait()
 
+    def import_image(self, name, data):
+        path = self.ui.root.parent / name
+        path.write_bytes(data)
+        with patch("flasher.gui.filedialog.askopenfilename", return_value=str(path)):
+            self.ui.browse.invoke()
+            self.wait()
+        self.assertIsNotNone(self.ui.plan)
+        self.assertIsNone(self.ui.detected)
+
+    def test_no_selection_is_read_only_even_after_repeated_probes(self):
+        self.assertIsNone(self.ui.plan)
+        self.assertIsNone(self.ui.input_file)
+        self.assertIn("尚未选择", self.ui.source_title["text"])
+        self.assertEqual(self.ui.clear_btn["state"], "disabled")
+        self.assertEqual(self.ui.export["state"], "disabled")
+        self.connect.assert_not_called()
+        with patch("flasher.editor.confirm") as confirm:
+            for _ in range(2):
+                self.probe()
+                self.assertEqual(self.ui.action["text"], "重新检测")
+                self.assertEqual(self.ui.backup_btn["state"], "normal")
+                self.assertEqual(self.ui.detected.plan_token, "")
+                self.ui.start("external")
+                self.assertFalse(self.ui.busy)
+            confirm.assert_not_called()
+        self.assertFalse(self.stub.writes)
+        self.assertFalse(self.ui.root.exists())
+        self.import_image("app.bin", self.app)
+        self.assertEqual(self.ui.action["text"], "检测设备")
+        self.assertEqual(self.ui.backup_btn["state"], "disabled")
+
+    def test_clear_selection_invalidates_previous_probe_and_reload(self):
+        self.import_image("app.bin", self.app)
+        self.probe()
+        self.assertEqual(self.ui.action["text"], "备份并升级")
+        self.ui.clear_btn.invoke()
+        self.assertIsNone(self.ui.detected)
+        self.assertIsNone(self.ui.plan)
+        self.assertIsNone(self.ui.input_file)
+        self.assertFalse(self.ui.reload_btn.winfo_manager())
+        self.ui.reload()
+        self.assertFalse(self.ui.busy)
+        self.probe()
+        self.assertEqual(self.ui.action["text"], "重新检测")
+        self.assertFalse(self.stub.writes)
+
+    def test_cancel_zip_choice_never_selects_an_image_or_reuses_a_probe(self):
+        path = self.ui.root.parent / "手动导入.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("firmware/upgrade_0x10000/app.bin", self.app)
+            archive.writestr("firmware/full_0x0/merged.bin", self.full)
+        for has_plan in (False, True):
+            if has_plan:
+                self.import_image("selected.bin", self.app)
+            self.probe()
+            previous, source = self.ui.plan, self.ui.input_file
+            with patch("flasher.editor.choose", return_value=None) as choose:
+                self.ui._file_op(path)
+                self.wait()
+                choose.assert_called_once()
+                self.assertEqual([plan.kind for plan in choose.call_args.args[1]], ["app", "merged"])
+            self.assertIs(self.ui.plan, previous)
+            self.assertEqual(self.ui.input_file, source)
+            self.assertIsNone(self.ui.detected)
+            self.assertEqual(self.ui.action["text"], "检测设备")
+            self.assertFalse(self.stub.writes)
+
     def test_no_auto_connect_and_refresh_no_device(self):
         self.assertEqual(self.ui.port, "COM4")
         self.ports.clear()
@@ -79,14 +149,15 @@ class TestGui(unittest.TestCase):
         self.connect.assert_not_called()
 
     def test_probe_cancel_then_upgrade(self):
+        self.import_image("app.bin", self.app)
         self.probe()
         self.assertEqual(self.ui.summary["text"], "设备检查通过")
         self.assertEqual(self.ui.action["text"], "备份并升级")
         self.assertFalse(self.stub.writes)
-        with patch("flasher.gui.messagebox.askokcancel", return_value=False):
+        with patch("flasher.editor.confirm", return_value=False):
             self.ui.action.invoke()
         self.assertFalse(self.stub.writes)
-        with patch("flasher.gui.messagebox.askokcancel", return_value=True):
+        with patch("flasher.editor.confirm", return_value=True):
             self.ui.action.invoke()
             self.ui.quit()
             self.assertTrue(self.ui.closing_hint)
@@ -95,29 +166,35 @@ class TestGui(unittest.TestCase):
         self.assertEqual(self.ui.summary["text"], "写入与校验完成")
         self.assertEqual(len(self.stub.writes), 1)
         self.assertTrue((self.ui.backup / "backup.json").is_file())
-        self.assertEqual(self.ui.install["state"], "disabled")
+        self.assertEqual(self.ui.backup_btn["state"], "disabled")
         self.assertEqual(self.ui.action["text"], "检测设备")
 
     def test_probe_finds_exact_image_without_writing_or_backing_up(self):
-        self.stub.memory[:] = engine.load_firmware()[1]
+        self.stub.memory[:] = self.full
+        self.import_image("app.bin", self.app)
         self.probe()
-        self.assertEqual(self.ui.summary["text"], f"已是 v{engine.FIRMWARE}")
+        self.assertEqual(self.ui.summary["text"], "所选内容已一致")
         self.assertEqual(self.ui.action["text"], "重新检测")
         self.assertFalse(self.stub.writes)
         self.assertFalse(self.ui.root.exists())
 
-    def test_mismatch_no_implicit_full_install(self):
+    def test_blank_board_requires_explicit_merged_import_and_confirmation(self):
         self.stub.memory[:] = b"\xff" * engine.FLASH_SIZE
         self.probe()
+        self.assertEqual(self.ui.action["text"], "重新检测")
+        self.import_image("app.bin", self.app)
+        self.probe()
+        self.assertIsNone(self.ui.detected)
         self.assertEqual(self.ui.action["text"], "检测设备")
-        self.assertEqual(self.ui.install["state"], "normal")
-        for answer in [None, "确定", "重 装"]:
-            with patch("flasher.gui.simpledialog.askstring", return_value=answer):
-                self.ui.install.invoke()
-            self.assertFalse(self.ui.busy)
+        self.import_image("merged.bin", self.full)
+        self.probe()
+        self.assertEqual(self.ui.action["text"], "备份并重装")
+        with patch("flasher.editor.confirm", return_value=False):
+            self.ui.action.invoke()
+        self.assertFalse(self.ui.busy)
         self.assertFalse(self.stub.writes)
-        with patch("flasher.gui.simpledialog.askstring", return_value="重装"):
-            self.ui.install.invoke()
+        with patch("flasher.editor.confirm", return_value=True):
+            self.ui.action.invoke()
             self.wait()
         self.assertEqual(self.stub.writes, [(0, engine.FLASH_SIZE)])
 
@@ -127,7 +204,7 @@ class TestGui(unittest.TestCase):
         self.ui.selected()
         self.assertIsNone(self.ui.detected)
         self.assertEqual(self.ui.action["text"], "检测设备")
-        self.assertEqual(self.ui.install["state"], "disabled")
+        self.assertEqual(self.ui.backup_btn["state"], "disabled")
 
     def test_busy_port_shows_exception_and_advice(self):
         self.connect.side_effect = PermissionError("Access is denied")
@@ -154,7 +231,7 @@ class TestGui(unittest.TestCase):
     def test_open_save_reload_cancel_and_write_external_application(self):
         binary = self.ui.root.parent / "新编译.bin"
         link = self.ui.root.parent / "开发版.json"
-        app, _ = engine.load_firmware()
+        app, _ = sample_images()
         binary.write_bytes(app)
         with patch("flasher.gui.filedialog.askopenfilename", return_value=str(binary)):
             self.ui.browse.invoke()
@@ -162,7 +239,6 @@ class TestGui(unittest.TestCase):
         self.connect.assert_not_called()
         self.assertEqual(self.ui.plan.kind, "app")
         self.assertTrue(self.ui.reload_btn.winfo_manager())
-        self.assertFalse(self.ui.install.winfo_manager())
         self.probe()
         original = self.ui.detected.plan_token
         with patch("flasher.editor.save_format", return_value=".json"), \
@@ -185,13 +261,14 @@ class TestGui(unittest.TestCase):
             self.assertEqual(self.ui.browse["state"], "disabled")
             self.wait()
         self.assertEqual(self.ui.step, 4)
-        self.assertEqual(self.stub.memory[engine.OFFSET:engine.OFFSET+len(app)], change_app(app))
-        self.ui.use_default.invoke()
+        self.assertEqual(self.stub.memory[OFFSET:OFFSET+len(app)], change_app(app))
+        self.ui.clear_btn.invoke()
         self.assertIsNone(self.ui.plan)
         self.assertFalse(self.ui.reload_btn.winfo_manager())
-        self.assertTrue(self.ui.install.winfo_manager())
+        self.assertIsNone(self.ui.detected)
 
     def test_failed_load_disarms_previous_plan_without_falling_back(self):
+        self.import_image("app.bin", self.app)
         self.probe()
         path = self.ui.root.parent / "bad.bin"
         path.write_bytes(b"invalid")
@@ -201,10 +278,10 @@ class TestGui(unittest.TestCase):
         self.assertIsNone(self.ui.detected)
         self.assertEqual(self.ui.action["state"], "disabled")
         self.ui.action.invoke()
-        self.ui.install.invoke()
+        self.assertIsNone(self.ui.plan)
         self.assertFalse(self.stub.writes)
         self.connect.assert_called_once()
-        path.write_bytes(engine.load_firmware()[0])
+        path.write_bytes(sample_images()[0])
         self.ui.reload()
         self.wait()
         self.assertFalse(self.ui.load_failed)
@@ -218,7 +295,7 @@ class TestGui(unittest.TestCase):
             self.wait()
         self.assertFalse(self.stub.writes)
         self.assertEqual(self.ui.summary["text"], "设备备份完成")
-        self.stub.memory[engine.OFFSET+80] ^= 1
+        self.stub.memory[OFFSET+80] ^= 1
         path = self.ui.backup / "backup.json"
         with patch("flasher.gui.filedialog.askopenfilename", return_value=str(path)):
             self.ui.restore.invoke()
@@ -230,7 +307,7 @@ class TestGui(unittest.TestCase):
         self.assertFalse(self.stub.writes)
 
     def test_editor_replaces_one_file_and_blocks_overlapping_ranges(self):
-        app, full = engine.load_firmware()
+        app, full = sample_images()
         root = self.ui.root.parent
         paths = [root / n for n in ("app.bin", "partitions.bin", "replacement.bin")]
         for path, data in zip(paths, [app, full[0x8000:0x8C00], change_app(app)]):
@@ -243,7 +320,7 @@ class TestGui(unittest.TestCase):
         dialog.selection()
         with patch("flasher.editor.filedialog.askopenfilename", return_value=str(paths[2])):
             dialog.replace()
-        self.assertEqual(dialog.parts[0].address, engine.OFFSET)
+        self.assertEqual(dialog.parts[0].address, OFFSET)
         self.assertEqual(dialog.parts[0].data, change_app(app))
         dialog.value.set("0x8000")
         dialog.apply()
@@ -255,8 +332,8 @@ class TestGui(unittest.TestCase):
         self.assertEqual([p.address for p in dialog.result.parts], [0x8000, 0x10000])
 
     def test_typed_confirmation_required_and_cancel_allowed(self):
-        dev = engine.Device("COM4", "02:01:02:03:04:05", engine.FLASH_SIZE, engine.TABLE_SHA)
-        _, full = engine.load_firmware()
+        full = self.full
+        dev = engine.Device("COM4", "02:01:02:03:04:05", engine.FLASH_SIZE, sha(full[TABLE:TABLE + TABLE_SIZE]))
         for plan, word in ((Plan("merged", (Part(0, "all.bin", full),)), "重装"),
                            (Plan("custom", (Part(0x310000, "user.bin", b"data"),)), "写入"),
                            (Plan("restore", (Part(0, "flash-0x0.bin", full),), dev.mac, dev.capacity), "恢复")):

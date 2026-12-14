@@ -15,7 +15,6 @@ from PyInstaller.utils.win32.versioninfo import (
     VarFileInfo, VarStruct,
 )
 
-engine.load_firmware()
 icon = Path(workpath, "flasher.ico")
 icon.parent.mkdir(parents=True, exist_ok=True)
 size = 256
@@ -45,19 +44,6 @@ version_info = VSVersionInfo(
 )
 
 resources = [(str(icon), ".")]
-for name in (engine.APP, engine.FULL):
-    resources.append((str(engine.firmware_root() / name), "images"))
-notices = {
-    "project.txt": "LICENSE",
-    "LVGL.txt": "simulator/build/_deps/lvgl-src/LICENCE.txt",
-    "cJSON.txt": "simulator/build/_deps/cjson-src/LICENSE",
-    "OFL.txt": "simulator/fonts/OFL.txt",
-    "NOTICE.txt": "simulator/fonts/NOTICE.txt",
-    "Arduino-GFX.txt": ".tools/arduino/user/libraries/GFX_Library_for_Arduino-1.6.9/license.txt",
-}
-for name, source in notices.items():
-    notice = engine.firmware_root() / "licenses" / name
-    resources.append((str(notice if notice.exists() else root / source), "licenses/firmware/" + name[:-4]))
 resources += collect_data_files("esptool", includes=["targets/stub_flasher/*/esp32s3.json"])
 for name in ("esptool", "esp-pylib", "rich-click", "rich"):
     resources += copy_metadata(name)

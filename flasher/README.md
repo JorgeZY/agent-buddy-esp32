@@ -2,18 +2,21 @@
 
 Windows x64, CPython 3.12.14, Tk, esptool 5.6.0 and PyInstaller. See the [Windows user guide](../docs/flasher-windows.md) for flashing and recovery. The updater has no command-line write mode, no remote update service and no automatic flash on device arrival.
 
-## Build from the matching release
+## Build on Windows
 
-1. Install [uv](https://docs.astral.sh/uv/) and download the [pinned fallback firmware ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/agent-desk-jc4827w543c-firmware.zip).
-2. From the project root, run the following PowerShell command with the actual archive path.
+Install [uv](https://docs.astral.sh/uv/) and run the build from the project root in PowerShell. No device firmware is needed.
 
 ```powershell
-.\tools\build-agent-desk-flasher.ps1 -FirmwareZip .\agent-desk-jc4827w543c-firmware.zip
+.\tools\build-agent-desk-flasher.ps1
 ```
 
-The script builds an isolated environment, verifies the embedded image hashes, runs the offline tests and builds both distributions under a new `output/flasher-*` directory. The root `AgentDeskFlasher.exe` runs by itself. Distribute the whole `portable` directory for the version that uses adjacent libraries. Both EXEs support `--self-test` for an offline resources and UI check. Exit code zero indicates success. The test never opens a serial port.
+The script creates an isolated environment, runs offline tests with synthetic images and builds two distributions under a new `output/flasher-*` directory. The root `AgentDeskFlasher.exe` runs by itself. Distribute the whole `portable` directory for the version that uses adjacent libraries. Neither build includes device firmware. The version identifies the tool only.
 
-For source development, place the two matching fallback images in `.tools/arduino/desk-binaries` or set `AGENT_DESK_BUILD_IMAGES` to a directory containing both BIN files. Only replacing the bundled fallback requires updating the version, offsets and digests in `engine.py`. Future compatible images can be selected directly without changing the executable. Pass a BIN, ZIP or JSON path after `--self-test` to test offline import as well. A file dropped on the EXE is loaded for review.
+Both builds start with an empty selection. Without an import, users can inspect a device and back up its flash. Select a BIN, ZIP or JSON, drop it on the EXE or build a custom plan to prepare a write. Every new plan requires a fresh device check and confirmation. Files alongside the EXE are never selected automatically.
+
+Run either EXE with `--self-test` to check the empty initial state, UI and runtime resources without opening a serial port. Pass file paths after `--self-test` to check imports as well. Exit code zero indicates success.
+
+## Develop and test
 
 ```powershell
 $python = '.\.tools\flasher-packaging\venv\Scripts\python.exe'

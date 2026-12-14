@@ -12,6 +12,8 @@ from serial import SerialException
 
 from flasher import engine as e
 from flasher.esplink import EspLink, scan_ports
+from flasher.images import OFFSET, Part, Plan
+from flasher.tests.fixtures import sample_images
 
 
 class RAMStub(ESP32S3ROM.STUB_CLASS):
@@ -98,21 +100,23 @@ class TestEspLink(unittest.TestCase):
         self.events = []
         self.job = e.Job(lambda *event: self.events.append(event), Path(tmp.name))
         self.link = EspLink(self.job)
-        self.app, self.full = e.load_firmware()
+        self.app, self.full = sample_images()
         self.stub = RAMStub(self.full)
-        self.stub.memory[e.OFFSET + 99] ^= 1
-        self.expected = e.Device("COM4", "02:01:02:03:04:05", e.FLASH_SIZE, e.TABLE_SHA)
+        self.stub.memory[OFFSET + 99] ^= 1
+        self.plan = Plan("app", (Part(OFFSET, "app.bin", self.app),))
+        self.layout = e.sha(self.full[e.TABLE:e.TABLE + e.TABLE_SIZE])
+        self.expected = e.Device("COM4", "02:01:02:03:04:05", e.FLASH_SIZE, self.layout, self.plan.token)
         p = patch("flasher.esplink.cmds.connect_esp", return_value=self.stub)
         self.addCleanup(p.stop)
         self.connect = p.start()
 
     def test_upgrade_through_esptool(self):
         previous = EspLog.instance
-        self.job.run(self.link, "COM4", "upgrade", self.expected)
+        self.job.run(self.link, "COM4", "external", self.expected, plan=self.plan)
         self.connect.assert_called_once_with(port="COM4", chip="auto", initial_baud=115200,
                                              connect_attempts=3, before="default-reset")
         self.assertIs(EspLog.instance, previous)
-        self.assertEqual(self.stub.writes, [(e.OFFSET, len(self.app))])
+        self.assertEqual(self.stub.writes, [(OFFSET, len(self.app))])
         self.assertEqual(self.stub.memory, self.full)
         self.assertEqual(self.stub.reset_count, 1)
         self.stub._port.close.assert_called_once()
@@ -120,7 +124,9 @@ class TestEspLink(unittest.TestCase):
         self.assertTrue(any("digest matched" in v for k, v in self.events if k == "log"))
 
     def test_manual_install_through_esptool(self):
-        self.job.run(self.link, "COM4", "install", self.expected, manual=True)
+        plan = Plan("merged", (Part(0, "full.bin", self.full),))
+        expected = e.Device("COM4", self.expected.mac, e.FLASH_SIZE, self.layout, plan.token)
+        self.job.run(self.link, "COM4", "external", expected, manual=True, plan=plan)
         self.assertEqual(self.connect.call_args.kwargs["before"], "no-reset")
         self.assertEqual(self.stub.writes, [(0, e.FLASH_SIZE)])
         self.assertEqual(self.stub.memory, self.full)
@@ -128,7 +134,7 @@ class TestEspLink(unittest.TestCase):
     def test_no_automatic_resume_on_other_port(self):
         self.stub.fail = True
         with self.assertRaises(SerialException):
-            self.job.run(self.link, "COM4", "upgrade", self.expected)
+            self.job.run(self.link, "COM4", "external", self.expected, plan=self.plan)
         self.assertEqual(self.stub.WRITE_FLASH_ATTEMPTS, 1)
         self.assertEqual(self.stub.reset_count, 0)
         self.stub._port.open.assert_not_called()

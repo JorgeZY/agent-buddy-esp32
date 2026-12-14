@@ -8,6 +8,7 @@ from flasher import engine, packages
 from flasher.esplink import EspLink
 from flasher.images import (FLASH_SIZE, OFFSET, SECTOR, TABLE, TABLE_SIZE, Blocked, Part, Plan,
                             inspect_image, sha)
+from flasher.tests.fixtures import sample_images
 from flasher.tests.test_esplink import RAMStub
 from flasher.tests.test_images import change_app
 
@@ -15,7 +16,7 @@ from flasher.tests.test_images import change_app
 class TestWorkflows(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app, cls.full = engine.load_firmware()
+        cls.app, cls.full = sample_images()
         cls.new = change_app(cls.app)
         cls.updated = cls.full[:OFFSET] + cls.new + cls.full[OFFSET+len(cls.new):]
         cls.upgrade = Plan("app", (Part(OFFSET, "update.bin", cls.new),))
@@ -37,14 +38,13 @@ class TestWorkflows(unittest.TestCase):
         self.assertFalse(detected.skipped)
         return self.execute(plan, "external", detected.device, **options)
 
-    def test_future_app_no_builtin_dependency_and_unchanged_skip(self):
-        with patch("flasher.engine.load_firmware", side_effect=AssertionError):
-            self.apply(self.upgrade, baud=460800)
-            self.assertEqual(self.stub.memory, self.updated)
-            self.assertEqual(self.stub.baud, 460800)
-            same = self.execute(self.upgrade)
-            self.assertTrue(same.skipped)
-            self.assertTrue(self.execute(self.upgrade, "external", same.device).skipped)
+    def test_imported_app_and_unchanged_skip(self):
+        self.apply(self.upgrade, baud=460800)
+        self.assertEqual(self.stub.memory, self.updated)
+        self.assertEqual(self.stub.baud, 460800)
+        same = self.execute(self.upgrade)
+        self.assertTrue(same.skipped)
+        self.assertTrue(self.execute(self.upgrade, "external", same.device).skipped)
         self.assertEqual(self.stub.writes, [(OFFSET, self.upgrade.parts[0].end - OFFSET)])
         self.assertEqual(self.stub.reset_count, 4)
         self.assertEqual(len(list(self.root.glob("*/backup.json"))), 2)
