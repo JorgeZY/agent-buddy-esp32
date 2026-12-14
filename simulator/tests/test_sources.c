@@ -311,6 +311,7 @@ static void tool_history(agent_model_t *model)
     char error[256];
     const char json[] = "{\"generated_at_ms\":100000,\"sessions\":["
         "{\"agent\":\"codex\",\"session_id\":\"cx-1\",\"state\":\"working\",\"connected\":true,\"demo\":false,"
+        "\"context\":{\"samples\":[93,15],\"compacting\":false,\"before\":93,\"after\":15},"
         "\"tool_count\":9,\"last_tool\":\"Bash\",\"changed_files\":[\"ignored.py\"]},"
         "{\"agent\":\"claude\",\"session_id\":\"cl-1\",\"state\":\"working\",\"connected\":true,\"demo\":false,"
         "\"tool_count\":6,\"last_tool\":\"Bash\",\"detail\":\"git status\","
@@ -328,6 +329,8 @@ static void tool_history(agent_model_t *model)
     CHECK(agent_source_parse_json(model, json, 100, true, NULL, error, sizeof(error)));
     const agent_session_t *session = &model->sessions[1];
     CHECK(!model->sessions[0].tool_count && !model->sessions[0].last_tool[0]);
+    CHECK(model->sessions[0].context.count == 2 && model->sessions[0].context.samples[1] == 15 &&
+          model->sessions[0].context.has_after && model->sessions[0].context.before == 93);
     CHECK(session->tool_count == 6 && !strcmp(session->last_tool, "Bash") && session->previous_count == 2);
     CHECK(session->changed_count == 2 && !strcmp(session->changed_files[0], "src/测试.c"));
     CHECK(!model->sessions[0].changed_count && !model->sessions[2].changed_count);
@@ -351,6 +354,32 @@ static void tool_history(agent_model_t *model)
     CHECK(agent_source_parse_json(model, invalid, 100, true, NULL, error, sizeof(error)));
     CHECK(!session->tool_count && !session->last_tool[0] && !session->previous_count && !strcmp(session->detail, "git status"));
     CHECK(!session->changed_count && session->last_outcome.status == AGENT_RESULT_UNKNOWN);
+
+    const char log_sample[] = "{\"generated_at_ms\":100000,\"sessions\":["
+        "{\"agent\":\"codex\",\"session_id\":\"cx-1\",\"state\":\"working\",\"connected\":true,\"demo\":false,"
+        "\"context\":{\"tokens\":70000,\"peak\":70000,\"trend_hex\":\"64\",\"compacting\":false}},"
+        "{\"agent\":\"claude\",\"session_id\":\"cl-1\",\"state\":\"done\",\"connected\":true,\"demo\":false,"
+        "\"context\":{\"tokens\":70200,\"peak\":108000,\"trend_hex\":\"1a6441\",\"compacting\":false}},"
+        "{\"agent\":\"claude\",\"session_id\":\"cl-2\",\"state\":\"working\",\"connected\":true,\"demo\":false,"
+        "\"context\":{\"tokens\":40,\"peak\":30,\"trend_hex\":\"64\",\"compacting\":false}}]}";
+    CHECK(agent_source_parse_json(model, log_sample, 200, true, NULL, error, sizeof(error)));
+    CHECK(!model->sessions[0].context.tokens && !model->sessions[2].context.count);
+    CHECK(session->context.tokens == 70200 && session->context.peak == 108000 &&
+          session->context.count == 3 && session->context.samples[0] == 26 && session->context.samples[1] == 100 &&
+          session->context.samples[2] == 65 && !session->context.has_before);
+    CHECK(sizeof(agent_context_t) <= 24);
+    const char *malformed[] = {"", "0", "640", "6465", "0g", "64000000000000000000000000"};
+    const char *trend = strstr(log_sample, "1a6441");
+    CHECK(trend);
+    for (size_t i = 0; i < sizeof(malformed) / sizeof(malformed[0]); ++i) {
+        char broken[sizeof(log_sample) + 32];
+        snprintf(broken, sizeof(broken), "%.*s%s%s", (int)(trend - log_sample), log_sample,
+                 malformed[i], trend + 6);
+        CHECK(agent_source_parse_live_frame(model, broken, 205, NULL, error, sizeof(error)));
+        CHECK(!session->context.count && !session->context.tokens);
+    }
+    CHECK(agent_source_parse_json(model, json, 210, true, NULL, error, sizeof(error)));
+    CHECK(!session->context.tokens && !session->context.peak && session->context.has_after);
 }
 
 static void staged_live_frames(agent_model_t *active, agent_model_t *scratch)
@@ -405,6 +434,18 @@ int main(void)
     CHECK(model.sessions[0].agent==AGENT_CODEX && model.sessions[1].agent==AGENT_CLAUDE);
     CHECK(model.sessions[1].demo && !strcmp(agent_provider_name(model.sessions[1].agent),"Claude Code"));
     CHECK(!model.sessions[0].session_name[0]);
+    CHECK(model.sessions[0].context.count == 10 && model.sessions[0].context.after == 15);
+    CHECK(!strcmp(agent_session_label(&model.sessions[1]), "界面布局"));
+    CHECK(model.sessions[1].context.count == 7 && model.sessions[1].previous_count == 3);
+    CHECK(model.sessions[1].context.tokens == 70200 && model.sessions[1].context.peak == 112300);
+    CHECK(model.sessions[1].context.samples[6] == 63);
+    CHECK(!model.sessions[2].context.count);
+    demo_source_t demo;
+    demo_source_init(&demo, &model, 100);
+    model.selected = 1;
+    demo_source_set_state(&demo, &model, AGENT_THINKING, 200);
+    CHECK(!model.sessions[1].tool_count && !model.sessions[1].previous_count && !model.sessions[1].changed_count);
+    CHECK(!model.sessions[1].last_tool[0] && model.sessions[1].context.count == 7);
     agent_kind_t provider=AGENT_CODEX;
     CHECK(!agent_provider_parse("unknown",&provider) && provider==AGENT_CODEX);
 

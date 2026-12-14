@@ -1,5 +1,6 @@
 #ifndef AGENT_UI_H
 #define AGENT_UI_H
+#include "agent_radar.h"
 #include "agent_theme.h"
 #include "desk_views.h"
 #include "lvgl.h"
@@ -18,11 +19,21 @@ desk_page_t agent_ui_page(const agent_ui_t *ui);
 void agent_ui_enter_clock(agent_ui_t *ui);
 bool agent_ui_clock_visible(const agent_ui_t *ui);
 void agent_ui_set_clock_time(agent_ui_t *ui, const struct tm *local_time);
+void agent_ui_open_street(agent_ui_t *ui);
+void agent_ui_set_log_window(agent_ui_t *ui, uint32_t tokens);
+uint32_t agent_ui_log_window(const agent_ui_t *ui);
 void agent_ui_details(agent_ui_t *ui, bool visible);
 bool agent_ui_details_visible(const agent_ui_t *ui);
 void agent_ui_settings(agent_ui_t *ui, bool visible);
+void agent_ui_settings_back(agent_ui_t *ui);
 bool agent_ui_settings_visible(const agent_ui_t *ui);
 bool agent_ui_token_history_visible(const agent_ui_t *ui);
+void agent_ui_radar_sample(agent_ui_t *ui, agent_radar_presence_t presence,
+                           const agent_radar_point_t *points, size_t count);
+void agent_ui_set_radar_seat(agent_ui_t *ui, agent_radar_point_t center);
+agent_radar_point_t agent_ui_get_radar_seat(const agent_ui_t *ui);
+void agent_ui_set_radar_auto(agent_ui_t *ui, bool enabled);
+bool agent_ui_radar_auto(const agent_ui_t *ui);
 bool agent_ui_dashboard_shows_provider(const agent_ui_t *ui, agent_kind_t provider);
 void agent_ui_set_theme(agent_ui_t *ui, agent_theme_id_t theme);
 agent_theme_id_t agent_ui_get_theme(const agent_ui_t *ui);

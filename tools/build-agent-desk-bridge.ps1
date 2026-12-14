@@ -82,6 +82,7 @@ foreach ($license in @('pyserial.txt', 'openssl.txt', 'python-native.txt')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot "bridge/licenses/$license") -Destination $bundleLicenses
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $builtBundle
+Copy-Item -LiteralPath (Join-Path $projectRoot 'bridge/agent-desk-context.cjs') -Destination $builtBundle
 
 $docsUrl = 'https://github.com/JorgeZY/agent-buddy-esp32/blob/main'
 $readme = Get-Content -LiteralPath (Join-Path $projectRoot 'docs/bridge-windows.md') -Raw -Encoding UTF8

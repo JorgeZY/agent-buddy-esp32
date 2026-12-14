@@ -7,8 +7,25 @@
 typedef enum { DESK_HOME, DESK_TEAM, DESK_CITY, DESK_CONTEXT, DESK_AWAY, DESK_REVIEW } desk_page_t;
 typedef struct desk_views desk_views_t;
 
+typedef enum {
+    SETTING_CLOCK, SETTING_STREET, SETTING_AWAY,
+    SETTING_THEME, SETTING_USAGE, SETTING_RADAR, SETTING_COUNT
+} desk_setting_t;
+void desk_draw_setting(lv_layer_t *layer, const lv_area_t *area, desk_setting_t item, int minute, bool review);
+
 #define DESK_SPRITE_W (2 * AGENT_PIXEL_COLUMNS)
 #define DESK_SPRITE_H (2 * AGENT_PIXEL_ROWS)
+#define DESK_LOG_WINDOW_DEFAULT 1000000U
+#define DESK_LOG_WINDOW_SMALL 200000U
+
+/* Only for Claude input counts without a reported percentage. */
+typedef struct {
+    char text[12];
+    uint8_t percent;
+} desk_usage_t;
+desk_usage_t desk_context_usage(const agent_context_t *context, uint32_t log_window);
+void desk_draw_meter(lv_layer_t *layer, int x, int y, bool compact, unsigned percent,
+                     uint32_t color, uint32_t track);
 typedef struct {
     uint32_t pixels[3][DESK_SPRITE_W * DESK_SPRITE_H];
     uint32_t grid[AGENT_PIXEL_COLUMNS * AGENT_PIXEL_ROWS];
@@ -21,6 +38,7 @@ typedef struct {
     void *owner;
     desk_request_fn request;
     void (*leave)(void *owner, size_t selected);
+    uint32_t *log_window;
 } desk_host_t;
 
 desk_views_t *desk_views_create(lv_obj_t *parent, const desk_host_t *host);

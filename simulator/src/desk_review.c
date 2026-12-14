@@ -144,7 +144,8 @@ void desk_review_update(desk_review_t *review, const agent_model_t *model, uint6
             row->changed = now;
             row->minute = minute;
             row->expires = pending ? pending->expires_ms : 0;
-            strcpy(row->project, s->project[0] ? s->project : agent_provider_name(s->agent));
+            const char *name = agent_session_label(s);
+            strcpy(row->project, name[0] ? name : agent_provider_name(s->agent));
             if (kind != REVIEW_NONE) describe(row, s, pending);
         }
     }

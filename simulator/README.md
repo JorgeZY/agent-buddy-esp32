@@ -6,7 +6,9 @@
 
 ![LVGL 原始分辨率预览](docs/preview.png)
 
-主卡片左侧展示像素角色，右侧显示当前项目、状态、本轮耗时和动作摘要。断线时，计时区标注「断线前耗时」。
+主卡片左侧展示像素角色，右侧显示会话名、状态、本轮耗时和动作摘要。未命名时显示项目名。断线时，计时区标注「断线前耗时」。
+
+默认演示在顶栏显示「模拟中」。第一个会话可查看 Codex 压缩前后的上下文比例。第二个会话「界面布局」模拟 Claude 日志，点主卡进度条，把 `1m` 切到 `200k`，可看到同一笔 `70.2k` 输入从 `7%` 变成 `35%`。点「详情 → 工具记录」选择一次调用。第三个会话可查看尚未收到采样时的提示。开启自动播放或按数字键更换状态时，演示命令和工具记录会一起更新。
 
 顶栏左侧的「运行」「待确认」「出错」统计筛选范围内所有页的在线会话。「运行」包括思考和执行。点计数会跳到对应会话所在的页并选中它，再点可循环查看同类会话。当前选中的卡片右上角有一条亮色标记。跳转只切换会话。支持交互的 USB 设备可点「审批」「回答」或「待处理」，桌面模拟器只读。
 
@@ -15,12 +17,12 @@
 | Claude Code 主面板 | 当前上下文 |
 | --- | --- |
 | ![主卡与小队入口](docs/claude-dashboard.png) | ![上下文与压缩变化](docs/claude-usage.png) |
-| **像素小队** | **会话夜景** |
-| ![主会话与子代理](docs/claude-squad.png) | ![亮窗定位会话](docs/session-night.png) |
+| **像素小队** | **会话街景** |
+| ![主会话与子代理](docs/claude-squad.png) | ![亮窗定位会话](docs/session-afternoon.png) |
 | **离席中** | **离席回顾** |
 | ![离席计时](docs/desk-away.png) | ![一次回顾](docs/desk-review.png) |
 
-点「工具记录」或「详情」查看本轮最近五次调用。只有一个可见的 Claude 会话时，主面板显示当前命令，底部优先显示前两次调用。有子代理时，点角色进入像素小队。右上角的百分比来自 Claude 状态栏，点开查看上下文占比和压缩前后变化。[数据接入](../docs/claude-code-live.md#上下文状态栏)
+点「详情」查看单次调用。「工具记录」按行列出本轮最近五次调用，点一行就能查看对应的调用详情。只有一个可见的 Claude 会话时，主面板显示当前命令，底部优先显示前两次调用。有子代理时，点角色进入像素小队。主卡上的[上下文进度条](docs/context-home.png)优先显示 Claude 状态栏读数，只有本机日志时[按参考窗口估算](docs/context-tokens.png)。Codex 使用日志中的窗口大小。没有采样时仍可点开。[数据接入](../docs/claude-code-live.md#上下文状态栏)
 
 | 工具结果和时长 | 改动文件 |
 | --- | --- |
@@ -97,6 +99,9 @@ brew install cmake ninja sdl2
 ```powershell
 .\simulator\scripts\run.ps1
 .\simulator\scripts\run.ps1 --auto
+.\simulator\scripts\run.ps1 --settings
+.\simulator\scripts\run.ps1 --radar-demo
+.\simulator\scripts\run.ps1 --street-time 07:30
 ```
 
 启动脚本会自动加载项目内的工具；重建环境、只编译和测试等命令见
@@ -126,14 +131,18 @@ ctest --test-dir simulator/build -C RelWithDebInfo --output-on-failure
 | 横滑主卡 | 切换上一条或下一条可见会话，自动翻页 |
 | 横滑底部卡片区或点击顶栏左右箭头 | 浏览其他会话页，保留当前选中的会话 |
 | 点击顶栏「全部／仅在线」 | 切换离线和空卡片的显示 |
-| 点击角色或「详情」 | 查看当前会话的工具调用，长命令可在弹层内滚动 |
+| 点击「详情」 | 查看最近一次调用，长命令可在弹层内滚动 |
+| 点击「工具记录」 | 浏览本轮最近五条摘要，点一行展开对应调用 |
 | 点击「改动文件」 | 查看本轮 Claude Code 编辑工具成功写入的最近五个路径 |
 | 点击「今日用量」或「TODAY」 | 查看跨客户端的用量趋势，返回时恢复主屏 |
-| 点击「上下文」 | 最近 12 次上下文变化与上次压缩前后的比例 |
+| 点击「上下文」或进度条 | 查看最近 12 次变化。只有 Claude 日志时可切换 `1m` / `200k`，收到上报比例后显示上次压缩前后的读数 |
 | 点击「小队」角色 | 查看主会话和子代理，选择工位可切换工具预览，横滑翻页 |
-| 设置页「夜景」 | 点击亮窗定位对应终端，横滑翻页 |
+| 设置页「街景」 | [早上、中午、下午和夜晚](../docs/使用手册.md#会话街景)随本地时间切换。按会话名定位亮窗，未命名时显示项目名，横滑翻页 |
 | 设置页「离席」 | 「我回来了」进入回顾，选择一项只定位会话。「设置 → 回顾」可继续查看，点「完成」结束 |
-| 点击弹层「关闭」或 Esc | 返回主页面 |
+| 设置页「雷达」 | 查看目标，标定座位，开关自动离席。详见[雷达说明](../docs/使用手册.md#毫米波自动离席) |
+| R（使用 `--radar-demo` 时） | 初始模拟有人。确认入座后从主屏按 R，持续约 15 秒无目标会进入离席，再按 R 模拟回座打开回顾。模拟器和设备使用同一 LD2450 帧解析器 |
+| 设置页「主题」 | 查看四种像素预览。点选立即生效，点「返回设置」回到设置首页 |
+| 点击弹层「关闭」或 Esc | 关闭详情。在设置的子页面按 Esc 返回上一级 |
 | C 或设置页「显示时间」 | 打开全屏时钟，点「今日 Token」查看用量，轻点其他位置退出 |
 | 数字键 1 / 2 / 3 / 4 / 5 / 6 / 7 | 演示模式切换 thinking / working / waiting / done / error / idle / offline |
 | 空格 | 演示模式开始或暂停自动状态切换；角色动画持续运行 |
@@ -144,7 +153,9 @@ ctest --test-dir simulator/build -C RelWithDebInfo --output-on-failure
 
 在「设置 → 空闲时钟」选择 30 秒、1 分钟（默认）、5 分钟或手动。桌面窗口和设备各自记住选择。主界面没有思考、执行、待确认或待处理请求时开始计时。查看详情、设置和用量时暂停自动切换。任务恢复或收到审批请求时，自动时钟会退出。点时钟上的「今日 Token」可打开用量图，点「返回」回到时钟。
 
-![主题与空闲时钟设置](docs/settings.png)
+| 设置首页 | 主题子菜单 |
+| --- | --- |
+| ![时间、街景、离席与常用设置](docs/settings.png) | ![主题预览和当前选择](docs/settings-themes.png) |
 
 时钟底部按电脑本地日期显示 Claude Code 和 Codex 的任务完成数和 Token 用量合计。正常完成一轮计一个任务。Token 取自本机日志记录的输入和输出用量，包含缓存用量。大数字用 `k`（千）或 `m`（百万）缩写，最多保留一位小数。`--` 表示当前日期的数据尚未收到。
 
@@ -165,6 +176,7 @@ cmake -S simulator -B simulator/build-headless -G Ninja -DAGENT_SIM_SDL=OFF
 cmake --build simulator/build-headless --parallel 4
 ./simulator/build-headless/agent-buddy-sim --headless --state working --snapshot working.ppm
 ./simulator/build-headless/agent-buddy-sim --headless --session 2 --details --snapshot details.ppm
+./simulator/build-headless/agent-buddy-sim --headless --street-time 16:30 --snapshot street.ppm
 ctest --test-dir simulator/build-headless --output-on-failure
 ```
 
@@ -186,6 +198,8 @@ python3 simulator/scripts/generate_fonts.py --check
 # 原始尺寸的两套七状态动图，需要 Pillow
 python3 simulator/scripts/render_animations.py --binary simulator/build/agent-buddy-sim
 ```
+
+用 `--street-time HH:MM` 直接打开指定时间的街景。可分别试 `07:30`、`12:00`、`16:30` 和 `21:00`。预览只固定本次街景的时间，点「返回」后恢复本机时间。该选项与 `--details` 和 `--settings` 互斥。
 
 命令行还支持 `--fixture FILE.json`、`--live-file SNAPSHOT.json`、`--duration SECONDS`、`--auto`、`--state STATE`、`--session 1|2|3`、`--details`。`--animation-frame N` 可导出确定的动画帧，仅能与无窗口演示截图组合。五分钟运行示例：
 

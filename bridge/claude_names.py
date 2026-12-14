@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from desk_hook import limited, opaque_id
+from claude_log import open_transcript
 
 
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
@@ -21,9 +22,14 @@ class _TitleTail:
         self.skip_long_line = False
         self.titles = {}
 
-    def read(self, path, session_id):
+    def read(self, path, session_id, metadata):
+        # Reuse the directory scan's stat. An idle or partially written log
+        # needs no extra handle until the next append or replacement.
+        if (self.identity == (metadata.st_dev, metadata.st_ino)
+                and self.size == metadata.st_size and self.mtime == metadata.st_mtime_ns):
+            return self.titles.get("custom-title") or self.titles.get("ai-title")
         try:
-            with path.open("rb") as stream:
+            with open_transcript(path) as stream:
                 stat = os.fstat(stream.fileno())
                 identity = (stat.st_dev, stat.st_ino)
                 if identity != self.identity or stat.st_size < self.size or (
@@ -32,7 +38,10 @@ class _TitleTail:
                     self.__init__()
                     self.identity = identity
                 stream.seek(self.offset)
-                while line := stream.readline(MAX_TITLE_RECORD + 1):
+                while self.offset < stat.st_size:
+                    line = stream.readline(min(MAX_TITLE_RECORD + 1, stat.st_size - self.offset))
+                    if not line:
+                        break
                     self.skip_long_line |= len(line) > MAX_TITLE_RECORD
                     if line.endswith(b"\n"):
                         if not self.skip_long_line:
@@ -88,23 +97,23 @@ class ClaudeSessionNames:
             if wanted is not None and key not in wanted:
                 continue
             try:
-                modified = path.stat().st_mtime_ns
+                metadata = path.stat()
             except OSError:
                 continue
             previous = candidates.get(key)
-            if previous is None or (modified, path) > previous:
-                candidates[key] = modified, path
+            if previous is None or (metadata.st_mtime_ns, path) > previous[:2]:
+                candidates[key] = metadata.st_mtime_ns, path, metadata
 
         recent = sorted(candidates.items(), key=lambda item: item[1], reverse=True)
         if wanted is None:
             recent = recent[:MAX_RECENT_SESSIONS]
         names, tails = {}, {}
-        for key, (_, path) in recent:
+        for key, (_, path, metadata) in recent:
             tail = self.tails.get(path)
             if tail is None:
                 tail = _TitleTail()
             tails[path] = tail
-            title = tail.read(path, path.stem)
+            title = tail.read(path, path.stem, metadata)
             if title:
                 names[key] = title
         self.tails = tails

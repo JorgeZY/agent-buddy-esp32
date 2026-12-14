@@ -33,6 +33,72 @@ def write_records(path, records, mode="w"):
 
 
 class CodexDeskTests(unittest.TestCase):
+    def test_context_samples_compaction_and_invalid_rollout_fields(self):
+        status = CodexStatus(CHAT)
+        status.read(META)
+        store = DeskStore()
+
+        def usage(used, window=1000):
+            status.read(record("event_msg", "token_count", info={
+                "total_token_usage": {"total_tokens": 9999999},
+                "last_token_usage": {"total_tokens": used, "private": "secret"},
+                "model_context_window": window}))
+
+        for bad in (True, -1, 2.1, None, "80"):
+            usage(bad)
+            usage(0, bad)
+        usage(1, 0)
+        self.assertIsNone(status.context.snapshot())
+        for percent in range(40):
+            usage(percent * 10)
+        usage(955)
+        usage(956)
+        status.read({"type": "compacted", "payload": {"message": "private summary"}})
+        usage(145)
+        event = status.hook(*status.view())
+        self.assertNotIn("private", json.dumps(event))
+        self.assertNotIn("9999999", json.dumps(event))
+        store.handle(event)
+        expected = {"samples": [*range(30, 40), 96, 15], "compacting": False, "before": 96, "after": 15}
+        self.assertEqual(store.snapshot()["sessions"][0]["context"], expected)
+        for invalid in (None, {"samples": [True]}, {"samples": [-1]}, {"samples": [101]},
+                        {"samples": [1] * 13}, {"samples": [1], "before": {"secret": 1}}):
+            store.handle({**event, "context": invalid})
+            self.assertEqual(store.snapshot()["sessions"][0]["context"], expected)
+        usage(1500)
+        usage(0)
+        self.assertEqual(status.context.snapshot()["samples"][-2:], [100, 0])
+
+    def test_context_only_update_preserves_timer_approval_and_session(self):
+        with TemporaryDirectory() as temp, patch("sys.stdout", new=StringIO()):
+            path = Path(temp) / "rollout.jsonl"
+            write_records(path, [META, record("event_msg", "task_started", turn_id="turn-a")])
+            tick = 100.0
+            store = DeskStore(clock=lambda: tick)
+            follower = CodexFollower(path, CHAT)
+
+            def publish(event):
+                store.handle(event)
+                return True
+
+            follower.poll(publish)
+            for value in (0, 91):
+                tick += 3
+                write_records(path, [record("event_msg", "token_count", info={
+                    "last_token_usage": {"total_tokens": value}, "model_context_window": 100})], "a")
+                follower.poll(publish)
+                card = store.snapshot()["sessions"][0]
+                self.assertEqual(card["context"]["samples"][-1], value)
+                self.assertEqual(card["elapsed_seconds"], tick - 100)
+                if not value:
+                    publish(sanitize_event({"hook_event_name": "PermissionRequest", "session_id": CHAT,
+                                            "turn_id": "turn-a", "cwd": META["payload"]["cwd"],
+                                            "tool_name": "Bash"}, "codex", native_codex=True))
+            self.assertEqual(card["state"], "waiting")
+            self.assertEqual(card["context"]["samples"], [0, 91])
+            follower.disconnect(publish)
+            self.assertNotIn("context", store.snapshot()["sessions"][0])
+
     def test_session_names_follow_latest_complete_index_record(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

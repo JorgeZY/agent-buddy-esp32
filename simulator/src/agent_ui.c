@@ -40,16 +40,24 @@ enum {
     SESSION_SWIPE_DISTANCE = 24,
     BUTTON_TEXT_Y_OFFSET = 1, /* Center the ink of the 16px Chinese font. */
     HERO_CONTEXT_WIDTH = 294,
+    USAGE_WIDTH = 174,
+    USAGE_WAIT_WIDTH = 64,
     ACTION_WIDTH = 210,
     PREVIEW_WIDTH = 270,
     DIALOG_CONTEXT_WIDTH = 448,
     DETAIL_ROW_WIDTH = 424,
     DETAIL_ROW_COUNT = 1 + AGENT_PAST_TOOL_LIMIT,
+    SETTING_WIDTH = 144,
+    SETTING_STEP = 152,
     THEME_CARD_WIDTH = 106,
     THEME_CARD_GAP = 8,
     THEME_STAGE_WIDTH = THEME_CARD_WIDTH - 12,
     THEME_PREVIEW_WIDTH = AGENT_PIXEL_COLUMNS,
     THEME_PREVIEW_HEIGHT = AGENT_PIXEL_ROWS,
+    RADAR_PLOT_WIDTH = 226,
+    RADAR_PLOT_HEIGHT = 198,
+    RADAR_PX_PER_METER = 57,
+    RADAR_ORIGIN_BOTTOM = 16,
     CLOCK_CENTER_X = 240,
     CLOCK_CARD_WIDTH = 210,
     CLOCK_CARD_HEIGHT = 140,
@@ -101,7 +109,9 @@ enum {
 
 typedef enum { CLOCK_HIDDEN, CLOCK_MANUAL, CLOCK_AUTOMATIC } clock_mode_t;
 typedef enum { SHORTCUT_NONE, SHORTCUT_FILES, SHORTCUT_CLOCK, SHORTCUT_TODAY } shortcut_t;
+typedef enum { DETAIL_CALL, DETAIL_HISTORY, DETAIL_FILES } detail_mode_t;
 typedef enum { JUMP_RUNNING, JUMP_WAITING, JUMP_ERROR, JUMP_COUNT } session_jump_t;
+static const char *const theme_names[AGENT_THEME_COUNT] = {"双子", "胖橘", "山狸", "墨团"};
 static const struct { unsigned seconds; const char *label; } idle_choices[] = {
     {30, "30 秒"}, {AGENT_CLOCK_DEFAULT_SECONDS, "1 分钟"}, {300, "5 分钟"}, {0, "手动"}
 };
@@ -140,7 +150,7 @@ typedef struct {
 } session_card_t;
 
 typedef struct {
-    lv_obj_t *heading, *name, *outcome, *preview;
+    lv_obj_t *heading, *name, *outcome, *summary, *arrow, *preview;
 } detail_row_t;
 
 _Static_assert(AGENT_CHANGED_FILE_LIMIT <= DETAIL_ROW_COUNT, "Tool and file views share rows");
@@ -152,6 +162,17 @@ typedef struct {
 typedef struct {
     lv_obj_t *body, *text;
 } ui_button_t;
+
+typedef struct {
+    lv_obj_t *view, *title, *status, *plot, *scale[3], *summary;
+    lv_obj_t *target_count, *target_position, *seat_status, *hint;
+    ui_button_t back, toggle, calibrate, reset;
+    const agent_theme_t *theme;
+    agent_radar_point_t points[AGENT_RADAR_TARGET_LIMIT], seat;
+    size_t count;
+    agent_radar_presence_t presence;
+    bool automatic, auto_entered, consumed;
+} radar_view_t;
 
 typedef struct {
     lv_obj_t *body, *key, *name, *count, *share;
@@ -180,7 +201,7 @@ typedef struct {
 
 typedef struct {
     lv_obj_t *view, *title, *back_arrow, *summary, *chart, *chart_title, *empty, *plot;
-    ui_button_t entry, back, periods[HISTORY_PERIOD_COUNT];
+    ui_button_t back, periods[HISTORY_PERIOD_COUNT];
     lv_obj_t *selector, *model_name, *model_key, *selector_arrow, *selector_rule, *model_list;
     history_option_t options[HISTORY_OPTION_SLOTS];
     size_t first_option;
@@ -229,8 +250,10 @@ struct agent_ui {
     lv_obj_t *pager, *page_divider, *page_prev, *page_next, *page_index, *prev_arrow, *next_arrow;
     session_card_t cards[AGENT_SESSION_COUNT];
     lv_obj_t *overlay, *dialog_title, *modal_context, *modal_scroll, *modal_count;
-    ui_button_t tools_tab, files_tab;
-    bool files_active;
+    ui_button_t call_tab, tools_tab, files_tab;
+    detail_mode_t detail_mode;
+    uint32_t detail_number; /* Zero follows the latest call. */
+    uint32_t pressed_tool_number;
     detail_row_t rows[DETAIL_ROW_COUNT];
     lv_obj_t *recent_panel, *recent_heading, *recent_arrow, *recent_tools[2], *recent_previews[2];
     lv_obj_t *recent_results[2];
@@ -250,19 +273,22 @@ struct agent_ui {
     agent_past_tool_t displayed_previous[AGENT_PAST_TOOL_LIMIT];
     lv_obj_t *modal_close, *modal_close_text;
     lv_obj_t *settings_button, *settings_icon;
-    lv_obj_t *settings, *settings_title, *settings_section, *settings_divider;
+    lv_obj_t *settings, *settings_title, *settings_mark, *settings_menu, *theme_page;
     lv_obj_t *settings_back, *settings_back_text, *settings_back_arrow;
-    lv_obj_t *clock_button, *clock_button_text;
+    ui_button_t settings_tiles[SETTING_COUNT];
+    lv_obj_t *theme_name, *radar_connection, *idle_divider;
     lv_obj_t *clock, *clock_date, *clock_token_arrow;
     lv_obj_t *clock_colon[2], *clock_sprites[2];
     clock_card_t clock_cards[2];
     clock_metric_t clock_completed, clock_tokens;
     theme_card_t theme_cards[AGENT_THEME_COUNT];
+    radar_view_t radar;
     token_history_view_t token_history;
     interaction_view_t interaction;
     desk_views_t *views;
-    ui_button_t city_button, away_button;
-    lv_obj_t *usage_entry, *usage_label, *usage_arrow, *usage_bar, *team_badge, *team_text;
+    lv_obj_t *usage_entry, *usage_label, *usage_arrow, *usage_value, *team_badge, *team_text;
+    uint32_t usage_fill, usage_track, log_window;
+    uint8_t usage_percent;
     /* Clock and dashboard canvases are mutually exclusive. Rebuild the
      * first frame when ownership switches, then update only changed cells. */
     union {
@@ -483,14 +509,9 @@ static void set_visible(lv_obj_t *obj, bool visible)
     else if (!visible && !hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
-static const char *session_label(const agent_session_t *session)
-{
-    return session->session_name[0] ? session->session_name : session->project;
-}
-
 static void set_session_name(lv_obj_t *obj, name_cache_t *cache, const agent_session_t *session, int width)
 {
-    const char *name = session_label(session);
+    const char *name = agent_session_label(session);
     if (cache->width == width && !strcmp(name, cache->source)) return;
     cache->width = width;
     strcpy(cache->source, name);
@@ -507,7 +528,8 @@ static const char *session_suffix(const agent_ui_t *ui, const agent_session_t *s
         strlen(id) != 31 || strspn(id + 7, "0123456789abcdef") != 24) return "";
     for (size_t i = 0; i < ui->visible_count; ++i) {
         const agent_session_t *other = &ui->model->sessions[ui->visible_indices[i]];
-        if (other != session && other->agent == AGENT_CLAUDE && !strcmp(session_label(session), session_label(other)))
+        if (other != session && other->agent == AGENT_CLAUDE &&
+            !strcmp(agent_session_label(session), agent_session_label(other)))
             return id + 27;
     }
     return "";
@@ -515,13 +537,14 @@ static const char *session_suffix(const agent_ui_t *ui, const agent_session_t *s
 
 static void update_theme_cards(agent_ui_t *ui)
 {
+    set_text(ui->theme_name, theme_names[ui->theme]);
     for (int i = 0; i < AGENT_THEME_COUNT; ++i) {
         theme_card_t *card = &ui->theme_cards[i];
         const agent_theme_t *palette = agent_theme_palette((agent_theme_id_t)i, AGENT_CODEX);
         bool selected = ui->theme == (agent_theme_id_t)i;
+        lv_obj_set_state(card->body, LV_STATE_CHECKED, selected);
         set_bg(card->body, selected ? agent_theme_mix(palette->brand, palette->panel, 26) : palette->panel);
         border(card->body, selected ? palette->brand : palette->edge);
-        lv_obj_align(card->name, LV_ALIGN_BOTTOM_MID, selected ? -19 : 0, -6);
         set_visible(card->selected_text, selected);
     }
 }
@@ -581,7 +604,7 @@ static void apply_history_theme(token_history_view_t *view, const agent_theme_t 
     set_bg(view->view, theme->background);
     set_color(view->title, theme->text);
     set_color(view->back_arrow, agent_theme_mix(theme->brand, theme->text, 168));
-    ui_button_t *buttons[] = {&view->entry, &view->back, &view->periods[0], &view->periods[1]};
+    ui_button_t *buttons[] = {&view->back, &view->periods[0], &view->periods[1]};
     for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
         set_bg(buttons[i]->body, theme->panel);
         border(buttons[i]->body, theme->edge);
@@ -633,6 +656,25 @@ static void apply_history_theme(token_history_view_t *view, const agent_theme_t 
     }
     for (unsigned i = 0; i < HISTORY_TICK_COUNT; ++i) set_color(view->dates[i], theme->muted);
     lv_obj_invalidate(view->bars);
+}
+
+static void apply_radar_theme(radar_view_t *view, const agent_theme_t *theme)
+{
+    view->theme = theme;
+    set_bg(view->view, theme->background);
+    set_bg(view->plot, theme->ink);
+    border(view->plot, theme->edge);
+    set_bg(view->summary, theme->panel);
+    border(view->summary, theme->edge);
+    set_color(view->title, theme->text);
+    set_color(view->target_count, theme->text);
+    set_color(view->target_position, theme->muted);
+    set_color(view->seat_status, theme->text);
+    set_color(view->hint, theme->muted);
+    for (size_t i = 0; i < 3; ++i) set_color(view->scale[i], theme->muted);
+    set_style_color(view->toggle.body, LV_STYLE_BORDER_COLOR, theme->brand, LV_STATE_CHECKED);
+    set_style_color(view->toggle.body, LV_STYLE_BG_COLOR,
+                    agent_theme_mix(theme->brand, theme->panel, 70), LV_STATE_CHECKED);
 }
 
 static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
@@ -718,8 +760,8 @@ static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
     border(ui->modal_scroll, edge);
     set_style_color(ui->modal_scroll, LV_STYLE_BG_COLOR, theme->muted, LV_PART_SCROLLBAR);
     set_color(ui->modal_count, theme->muted);
-    ui_button_t *tabs[] = {&ui->tools_tab, &ui->files_tab};
-    for (unsigned i = 0; i < 2; ++i) {
+    ui_button_t *tabs[] = {&ui->call_tab, &ui->tools_tab, &ui->files_tab};
+    for (size_t i = 0; i < sizeof(tabs) / sizeof(tabs[0]); ++i) {
         lv_obj_t *body = tabs[i]->body;
         set_bg(body, theme->background);
         border(body, edge);
@@ -734,8 +776,8 @@ static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
     set_style_color(ui->usage_entry, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
     set_bg(ui->team_badge, agent_theme_mix(theme->brand, theme->panel, 52));
     set_color(ui->team_text, theme->text);
-    ui_button_t *buttons[] = {&ui->city_button, &ui->away_button};
-    for (size_t i = 0; i < 2; ++i) {
+    ui_button_t *buttons[] = {&ui->radar.back, &ui->radar.toggle, &ui->radar.calibrate, &ui->radar.reset};
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
         set_bg(buttons[i]->body, theme->panel);
         border(buttons[i]->body, theme->edge);
         set_style_color(buttons[i]->body, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
@@ -743,23 +785,35 @@ static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
     }
     for (size_t i = 0; i < DETAIL_ROW_COUNT; ++i) {
         set_color(ui->rows[i].name, accent);
+        set_color(ui->rows[i].arrow, accent);
+        set_color(ui->rows[i].summary, theme->muted);
+        set_style_color(ui->rows[i].heading, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
         set_color(ui->rows[i].preview, theme->text);
     }
     ui->recent_current = ui->modal_detail_current = false;
     set_bg(ui->settings, theme->background);
     set_color(ui->settings_title, theme->text);
-    set_color(ui->settings_section, theme->muted);
-    set_bg(ui->settings_divider, edge);
+    set_bg(ui->settings_mark, accent);
+    set_bg(ui->idle_divider, edge);
+    set_color(ui->theme_name, theme->muted);
+    set_color(ui->radar_connection, theme->muted);
     set_bg(ui->settings_back, theme->panel);
     border(ui->settings_back, theme->edge);
     set_style_color(ui->settings_back, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
     set_color(ui->settings_back_text, theme->text);
     set_color(ui->settings_back_arrow, accent);
-    set_bg(ui->clock_button, theme->panel);
-    border(ui->clock_button, theme->edge);
-    set_style_color(ui->clock_button, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
-    set_color(ui->clock_button_text, theme->text);
+    static const uint32_t colors[] = {0x55CFBD, 0x8B9CFF, 0xFDA861};
+    for (int i = 0; i < SETTING_COUNT; ++i) {
+        ui_button_t *tile = &ui->settings_tiles[i];
+        bool shortcut = i < SETTING_THEME;
+        uint32_t tint = shortcut ? colors[i] : theme->brand;
+        set_bg(tile->body, shortcut ? agent_theme_mix(tint, theme->panel, 23) : theme->panel);
+        border(tile->body, shortcut ? agent_theme_mix(tint, theme->panel, 83) : theme->edge);
+        set_style_color(tile->body, LV_STYLE_BG_COLOR, agent_theme_mix(tint, theme->panel, 63), LV_STATE_PRESSED);
+        set_color(tile->text, theme->text);
+    }
     apply_history_theme(&ui->token_history, theme);
+    apply_radar_theme(&ui->radar, theme);
     apply_interaction_theme(ui);
     apply_clock_theme(ui);
     update_theme_cards(ui);
@@ -939,11 +993,13 @@ static void on_open(lv_event_t *event)
     else agent_ui_details(ui, true);
 }
 
-static void on_city(lv_event_t *event) { open_view(lv_event_get_user_data(event), DESK_CITY); }
+void agent_ui_open_street(agent_ui_t *ui) { open_view(ui, DESK_CITY); }
+static void on_city(lv_event_t *event) { agent_ui_open_street(lv_event_get_user_data(event)); }
 
 static void on_away(lv_event_t *event)
 {
     agent_ui_t *ui = lv_event_get_user_data(event);
+    ui->radar.auto_entered = false;
     open_view(ui, desk_views_has_review(ui->views) ? DESK_REVIEW : DESK_AWAY);
 }
 static void on_history_open(lv_event_t *event);
@@ -952,7 +1008,10 @@ static void on_recent_open(lv_event_t *event)
 {
     agent_ui_t *ui = lv_event_get_user_data(event);
     if (ui->daily_panel) on_history_open(event);
-    else agent_ui_details(ui, true);
+    else {
+        ui->detail_mode = DETAIL_HISTORY;
+        agent_ui_details(ui, true);
+    }
 }
 
 static void on_shortcut_open(lv_event_t *event)
@@ -967,19 +1026,47 @@ static void on_shortcut_open(lv_event_t *event)
         return;
     }
     if (ui->shortcut != SHORTCUT_FILES || !ui->model->sessions[ui->model->selected].changed_count) return;
-    ui->files_active = true;
+    ui->detail_mode = DETAIL_FILES;
     agent_ui_details(ui, true);
+}
+
+static void switch_detail(agent_ui_t *ui, detail_mode_t mode, uint32_t number)
+{
+    if (mode == ui->detail_mode && number == ui->detail_number) return;
+    ui->detail_mode = mode;
+    ui->detail_number = number;
+    ui->modal_detail_current = false;
+    lv_obj_scroll_to_y(ui->modal_scroll, 0, LV_ANIM_OFF);
+    update_details(ui, &ui->model->sessions[ui->model->selected]);
 }
 
 static void on_detail_tab(lv_event_t *event)
 {
     agent_ui_t *ui = lv_event_get_user_data(event);
-    bool files = lv_event_get_target(event) == ui->files_tab.body;
-    if (files == ui->files_active) return;
-    ui->files_active = files;
-    ui->modal_detail_current = false;
-    lv_obj_scroll_to_y(ui->modal_scroll, 0, LV_ANIM_OFF);
-    update_details(ui, &ui->model->sessions[ui->model->selected]);
+    lv_obj_t *target = lv_event_get_target(event);
+    switch_detail(ui, target == ui->files_tab.body ? DETAIL_FILES :
+                      target == ui->tools_tab.body ? DETAIL_HISTORY : DETAIL_CALL, 0);
+}
+
+static void on_tool_row(lv_event_t *event)
+{
+    agent_ui_t *ui = lv_event_get_user_data(event);
+    if (ui->detail_mode != DETAIL_HISTORY) return;
+    if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+        /* New calls may move the row before the finger lifts. */
+        ui->pressed_tool_number = 0;
+        for (size_t i = 0; i <= ui->displayed_previous_count; ++i) {
+            if (lv_event_get_target(event) != ui->rows[i].heading) continue;
+            ui->pressed_tool_number = ui->displayed_tool_count - (uint32_t)i;
+            break;
+        }
+        return;
+    }
+    uint32_t number = ui->pressed_tool_number;
+    ui->pressed_tool_number = 0;
+    if (number && number <= ui->displayed_tool_count &&
+        ui->displayed_tool_count - number <= ui->displayed_previous_count)
+        switch_detail(ui, DETAIL_CALL, number);
 }
 
 static void on_context(lv_event_t *event)
@@ -995,7 +1082,7 @@ static void on_close(lv_event_t *event)
     update_dashboard(ui, ui->now_ms, ui->playing);
 }
 static void on_settings_open(lv_event_t *event) { agent_ui_settings(lv_event_get_user_data(event), true); }
-static void on_settings_back(lv_event_t *event) { agent_ui_settings(lv_event_get_user_data(event), false); }
+static void on_settings_back(lv_event_t *event) { agent_ui_settings_back(lv_event_get_user_data(event)); }
 static void on_clock_open(lv_event_t *event) { agent_ui_enter_clock(lv_event_get_user_data(event)); }
 
 static void on_theme(lv_event_t *event)
@@ -1707,28 +1794,6 @@ static void draw_clock_companions(agent_ui_t *ui, uint64_t now)
     }
 }
 
-static void format_compact_tokens(char out[27], uint64_t total, const char *suffixes)
-{
-    uint64_t unit = 1000;
-    if (total < unit) {
-        snprintf(out, 27, "%" PRIu64, total);
-        return;
-    }
-
-    /* Switch units when rounding would produce 1,000 of the current unit. */
-    while (suffixes[1] && total >= unit * 1000 - unit / 20) {
-        ++suffixes;
-        unit *= 1000;
-    }
-    uint64_t tenth = unit / 10;
-    uint64_t rounded = total / tenth + (total % tenth >= tenth / 2);
-    unsigned decimal = (unsigned)(rounded % 10);
-    if (decimal)
-        snprintf(out, 27, "%" PRIu64 ".%u%c", rounded / 10, decimal, *suffixes);
-    else
-        snprintf(out, 27, "%" PRIu64 "%c", rounded / 10, *suffixes);
-}
-
 static void set_clock_metric_value(clock_metric_t *metric, const char *text)
 {
     bool compact = lv_text_get_width(text, (uint32_t)strlen(text), &agent_pixel_14, CLOCK_METRIC_LETTER_SPACING)
@@ -1749,7 +1814,7 @@ static void update_clock_stats(agent_ui_t *ui)
         snprintf(tasks_text, sizeof(tasks_text), "%" PRIu64, total);
     }
     if (ui->clock_day[0] && !strcmp(ui->clock_day, tokens->date))
-        format_compact_tokens(tokens_text, tokens->total, "km");
+        agent_format_compact_tokens(tokens_text, tokens->total, "km");
     set_clock_metric_value(&ui->clock_completed, tasks_text);
     set_clock_metric_value(&ui->clock_tokens, tokens_text);
 }
@@ -1934,7 +1999,7 @@ static void create_theme_preview(agent_ui_t *ui, lv_obj_t *stage, agent_theme_id
     lv_image_set_pivot(canvas, 0, 0);
     lv_image_set_antialias(canvas, false);
     lv_image_set_scale(canvas, (uint32_t)scale);
-    lv_obj_set_pos(canvas, x, shared_preview ? 20 : 10);
+    lv_obj_set_pos(canvas, x + 5, shared_preview ? 32 : 20);
     lv_obj_remove_flag(canvas, LV_OBJ_FLAG_CLICKABLE);
 }
 
@@ -1956,7 +2021,7 @@ static int history_scaled(uint64_t value, uint64_t total, int extent)
     return (int)((double)value / (double)total * extent + 0.5);
 }
 
-static void draw_history_segment(lv_layer_t *layer, lv_draw_rect_dsc_t *fill, uint32_t color,
+static void draw_segment(lv_layer_t *layer, lv_draw_rect_dsc_t *fill, uint32_t color,
                                  int x, int y, int width, int height)
 {
     if (width <= 0 || height <= 0) return;
@@ -1992,7 +2057,7 @@ static void on_history_share_draw(lv_event_t *event)
     if (view->choice) {
         size_t index = view->choice - 1;
         int width = history_scaled(usage[index], total, HISTORY_SHARE_WIDTH);
-        draw_history_segment(layer, &fill, history_model_color(view, index), area.x1, area.y1, width, 4);
+        draw_segment(layer, &fill, history_model_color(view, index), area.x1, area.y1, width, 4);
         return;
     }
     uint64_t sum = 0;
@@ -2000,7 +2065,7 @@ static void on_history_share_draw(lv_event_t *event)
     for (size_t i = 0; i < view->displayed.model_count; ++i) {
         sum += usage[i];
         int right = history_scaled(sum, total, HISTORY_SHARE_WIDTH);
-        draw_history_segment(layer, &fill, history_model_color(view, i), area.x1 + left, area.y1, right - left, 4);
+        draw_segment(layer, &fill, history_model_color(view, i), area.x1 + left, area.y1, right - left, 4);
         left = right;
     }
 }
@@ -2027,8 +2092,8 @@ static void on_history_bars_draw(lv_event_t *event)
         int x = area.x1 + history_day_center(view->day_focus - 1, view->day_count) - highlight_width / 2;
         uint32_t shade = agent_theme_mix(view->theme->brand, view->theme->panel, 72);
         uint32_t marker = agent_theme_mix(view->theme->brand, view->theme->text, 150);
-        draw_history_segment(layer, &fill, shade, x, area.y1, highlight_width, HISTORY_PLOT_HEIGHT);
-        draw_history_segment(layer, &fill, marker, x, area.y1, highlight_width, 2);
+        draw_segment(layer, &fill, shade, x, area.y1, highlight_width, HISTORY_PLOT_HEIGHT);
+        draw_segment(layer, &fill, marker, x, area.y1, highlight_width, 2);
     }
     for (size_t day = 0; day < view->day_count; ++day) {
         const agent_token_day_t *record = &view->displayed.days[day + view->first_day];
@@ -2038,7 +2103,7 @@ static void on_history_bars_draw(lv_event_t *event)
         if (!height) height = 1;
         int x = area.x1 + history_day_center(day, view->day_count) - width / 2;
         if (view->choice) {
-            draw_history_segment(layer, &fill, history_model_color(view, view->choice - 1),
+            draw_segment(layer, &fill, history_model_color(view, view->choice - 1),
                                  x, base_y - height, width, height);
             continue;
         }
@@ -2047,7 +2112,7 @@ static void on_history_bars_draw(lv_event_t *event)
         for (size_t i = 0; i < view->displayed.model_count; ++i) {
             sum += record->tokens[i];
             int top = history_scaled(sum, total, height);
-            draw_history_segment(layer, &fill, history_model_color(view, i), x, base_y - top, width, top - bottom);
+            draw_segment(layer, &fill, history_model_color(view, i), x, base_y - top, width, top - bottom);
             bottom = top;
         }
     }
@@ -2127,9 +2192,8 @@ static void on_history_open(lv_event_t *event)
     set_visible(ui->token_history.view, true);
 }
 
-static void on_history_back(lv_event_t *event)
+static void leave_history(agent_ui_t *ui)
 {
-    agent_ui_t *ui = lv_event_get_user_data(event);
     if (ui->history_return_dashboard) {
         agent_ui_settings(ui, false);
         return;
@@ -2144,6 +2208,8 @@ static void on_history_back(lv_event_t *event)
     }
     set_visible(ui->settings, true);
 }
+
+static void on_history_back(lv_event_t *event) { leave_history(lv_event_get_user_data(event)); }
 
 static void on_history_period(lv_event_t *event)
 {
@@ -2166,7 +2232,6 @@ static void settings_button(agent_ui_t *ui, lv_obj_t *parent, ui_button_t *butto
 static void create_token_history(agent_ui_t *ui, lv_obj_t *parent)
 {
     token_history_view_t *view = &ui->token_history;
-    settings_button(ui, ui->settings, &view->entry, 82, 8, 91, "Token 用量", on_history_open);
     view->view = box(parent, 0, 0, 480, 272, BG);
     view->title = label(view->view, 16, 8, 157, &agent_font_24, TEXT, "Token 用量");
     settings_button(ui, view->view, &view->periods[0], 181, 8, 94, "最近 7 天", on_history_period);
@@ -2267,61 +2332,360 @@ static void create_token_history(agent_ui_t *ui, lv_obj_t *parent)
     set_visible(view->view, false);
 }
 
-static void create_settings(agent_ui_t *ui, lv_obj_t *parent)
+static lv_point_t radar_origin(const lv_area_t *plot)
 {
-    static const char *const names[AGENT_THEME_COUNT] = {"双子", "胖橘", "山狸", "墨团"};
-    ui->settings = box(parent, 0, 0, 480, 272, BG);
-    ui->settings_title = label(ui->settings, 16, 8, 54, &agent_font_24, TEXT, "设置");
-    ui->settings_back = panel(ui->settings, 389, 8, 77, 36, PANEL);
-    ui->settings_back_arrow = label(ui->settings_back, 0, 0, LV_SIZE_CONTENT, &agent_pixel_14, TEXT, "<");
-    ui->settings_back_text = label(ui->settings_back, 0, 0, LV_SIZE_CONTENT, &agent_font_16, TEXT, "返回");
-    lv_obj_align(ui->settings_back_arrow, LV_ALIGN_CENTER, -20, 0);
-    lv_obj_align(ui->settings_back_text, LV_ALIGN_CENTER, 10, BUTTON_TEXT_Y_OFFSET);
-    clickable(ui->settings_back, on_settings_back, ui);
-    ui->clock_button = panel(ui->settings, 179, 8, 82, 36, PANEL);
-    ui->clock_button_text = label(ui->clock_button, 0, 0, 78, &agent_font_16, TEXT, "显示时间");
-    lv_obj_set_style_text_align(ui->clock_button_text, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(ui->clock_button_text);
-    clickable(ui->clock_button, on_clock_open, ui);
-    settings_button(ui, ui->settings, &ui->city_button, 267, 8, 55, "夜景", on_city);
-    settings_button(ui, ui->settings, &ui->away_button, 328, 8, 55, "离席", on_away);
-    ui->settings_section = label(ui->settings, 16, 44, 40, &agent_font_16, MUTED, "主题");
-    ui->settings_divider = box(ui->settings, 60, 57, 404, 1, EDGE);
+    lv_point_t result = {(plot->x1 + plot->x2) / 2, plot->y2 - RADAR_ORIGIN_BOTTOM};
+    return result;
+}
 
+static lv_point_t radar_project(lv_point_t origin, int x, int y)
+{
+    lv_point_t result = {origin.x + x * RADAR_PX_PER_METER / 1000,
+                         origin.y - y * RADAR_PX_PER_METER / 1000};
+    return result;
+}
+
+static bool radar_in_plot(agent_radar_point_t point)
+{
+    int left = (RADAR_PLOT_WIDTH / 2 - 7) * 1000 / RADAR_PX_PER_METER;
+    int depth = (RADAR_PLOT_HEIGHT - RADAR_ORIGIN_BOTTOM - 9) * 1000 / RADAR_PX_PER_METER;
+    return point.x >= -left && point.x <= left && point.y > 0 && point.y <= depth;
+}
+
+static size_t radar_selected(const radar_view_t *view)
+{
+    size_t selected = AGENT_RADAR_TARGET_LIMIT;
+    int32_t closest = INT32_MAX;
+    for (size_t i = 0; i < view->count; ++i) {
+        agent_radar_point_t point = view->points[i];
+        if (!radar_in_plot(point)) continue;
+        int32_t distance = (int32_t)point.x * point.x + (int32_t)point.y * point.y;
+        if (distance < closest) {
+            selected = i;
+            closest = distance;
+        }
+    }
+    return selected;
+}
+
+static void radar_line(lv_layer_t *layer, lv_point_t from, lv_point_t to, uint32_t color, int width, lv_opa_t opacity)
+{
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = lv_color_hex(color);
+    line.width = width;
+    line.opa = opacity;
+    line.p1.x = from.x;
+    line.p1.y = from.y;
+    line.p2.x = to.x;
+    line.p2.y = to.y;
+    lv_draw_line(layer, &line);
+}
+
+static lv_point_t radar_ray(lv_point_t origin, int degrees)
+{
+    int radius = 3 * RADAR_PX_PER_METER;
+    lv_point_t result = {origin.x + radius * lv_trigo_cos(degrees) / LV_TRIGO_SIN_MAX,
+                         origin.y + radius * lv_trigo_sin(degrees) / LV_TRIGO_SIN_MAX};
+    return result;
+}
+
+static void draw_radar_seat(lv_layer_t *layer, lv_point_t origin, agent_radar_point_t seat, uint32_t color)
+{
+    lv_draw_rect_dsc_t frame;
+    lv_draw_rect_dsc_init(&frame);
+    frame.border_color = lv_color_hex(color);
+    frame.bg_color = lv_color_hex(color);
+    frame.border_width = 1;
+    for (unsigned i = 0; i < 2; ++i) {
+        agent_radar_area_t bounds = agent_radar_seat_area(seat, i ? 0 : AGENT_RADAR_EXIT_MARGIN_MM);
+        lv_point_t upper = radar_project(origin, bounds.min_x, bounds.max_y);
+        lv_point_t lower = radar_project(origin, bounds.max_x, bounds.min_y);
+        lv_area_t area = {upper.x, upper.y, lower.x, lower.y};
+        frame.bg_opa = i ? LV_OPA_20 : LV_OPA_TRANSP;
+        frame.border_opa = i ? LV_OPA_90 : LV_OPA_40;
+        lv_draw_rect(layer, &frame, &area);
+    }
+}
+
+static void radar_dot(lv_layer_t *layer, lv_point_t point, int radius, uint32_t color, bool ring)
+{
+    lv_draw_rect_dsc_t dot;
+    lv_draw_rect_dsc_init(&dot);
+    dot.radius = LV_RADIUS_CIRCLE;
+    dot.bg_color = lv_color_hex(color);
+    dot.bg_opa = ring ? LV_OPA_TRANSP : LV_OPA_COVER;
+    if (ring) {
+        dot.border_width = 1;
+        dot.border_color = dot.bg_color;
+        dot.border_opa = LV_OPA_60;
+    }
+    lv_area_t area = {point.x - radius, point.y - radius, point.x + radius, point.y + radius};
+    lv_draw_rect(layer, &dot, &area);
+}
+
+static void on_radar_draw(lv_event_t *event)
+{
+    radar_view_t *view = lv_event_get_user_data(event);
+    if (!view->theme) return;
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_area_t plot;
+    lv_obj_get_coords(view->plot, &plot);
+    const agent_theme_t *theme = view->theme;
+    lv_point_t origin = radar_origin(&plot);
+    uint32_t accent = agent_theme_mix(theme->brand, CONNECTED, 100);
+    uint32_t grid = agent_theme_mix(theme->grid, theme->ink, 132);
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.center = origin;
+    arc.start_angle = 210;
+    arc.end_angle = 330;
+    arc.width = 1;
+    arc.color = lv_color_hex(grid);
+    for (unsigned meter = 1; meter <= 3; ++meter) {
+        arc.radius = meter * RADAR_PX_PER_METER;
+        lv_draw_arc(layer, &arc);
+    }
+    for (int angle = 210; angle <= 330; angle += 30)
+        radar_line(layer, origin, radar_ray(origin, angle), grid, 1, LV_OPA_COVER);
+    draw_radar_seat(layer, origin, view->seat, accent);
+
+    if (agent_radar_calibrated(view->seat) && radar_in_plot(view->seat)) {
+        lv_point_t point = radar_project(origin, view->seat.x, view->seat.y);
+        radar_line(layer, (lv_point_t){point.x - 7, point.y}, (lv_point_t){point.x + 7, point.y}, accent, 1, LV_OPA_COVER);
+        radar_line(layer, (lv_point_t){point.x, point.y - 7}, (lv_point_t){point.x, point.y + 7}, accent, 1, LV_OPA_COVER);
+    }
+    size_t selected = radar_selected(view);
+    for (size_t i = 0; i < view->count; ++i) {
+        agent_radar_point_t target = view->points[i];
+        if (!radar_in_plot(target)) continue;
+        lv_point_t point = radar_project(origin, target.x, target.y);
+        if (i == selected) radar_dot(layer, point, 8, accent, true);
+        radar_dot(layer, point, i == selected ? 3 : 2, i == selected ? accent : theme->muted, false);
+    }
+    radar_dot(layer, origin, 3, accent, false);
+}
+
+static void on_radar_calibrate(lv_event_t *event)
+{
+    agent_ui_t *ui = lv_event_get_user_data(event);
+    size_t selected = radar_selected(&ui->radar);
+    if (selected < ui->radar.count) agent_ui_set_radar_seat(ui, ui->radar.points[selected]);
+}
+
+static void on_radar_reset(lv_event_t *event)
+{
+    agent_ui_t *ui = lv_event_get_user_data(event);
+    agent_ui_set_radar_seat(ui, (agent_radar_point_t){0});
+}
+
+static void refresh_radar(radar_view_t *view)
+{
+    if (lv_obj_has_flag(view->view, LV_OBJ_FLAG_HIDDEN)) return;
+    static const char *const states[] = {"未连接", "等待入座", "已入座", "确认离席中", "已离席"};
+    size_t nearest = radar_selected(view);
+    bool target = nearest < view->count;
+    bool calibrated = agent_radar_calibrated(view->seat);
+    set_text(view->status, states[view->presence]);
+    set_color(view->status, view->presence == AGENT_RADAR_OFFLINE ? view->theme->muted :
+              view->presence == AGENT_RADAR_SEATED ? CONNECTED : 0xFFD379);
+    set_text(view->toggle.text, view->automatic ? "自动离席  开" : "自动离席  关");
+    lv_obj_set_state(view->toggle.body, LV_STATE_CHECKED, view->automatic);
+    char text[64];
+    snprintf(text, sizeof(text), "检测目标  %u", (unsigned)view->count);
+    set_text(view->target_count, text);
+    if (target) {
+        agent_radar_point_t point = view->points[nearest];
+        snprintf(text, sizeof(text), "X %d   Y %d mm", point.x, point.y);
+        set_text(view->target_position, text);
+    } else set_text(view->target_position, view->count ? "目标超出图示范围" : "暂无目标");
+    set_text(view->seat_status, calibrated ? "座位已标定" : "默认座位区");
+    set_text(view->hint, "标定使用最近的亮点");
+    lv_obj_set_state(view->calibrate.body, LV_STATE_DISABLED, !target);
+    lv_obj_set_state(view->reset.body, LV_STATE_DISABLED, !calibrated);
+    lv_obj_invalidate(view->plot);
+}
+
+/* Only one settings body is visible. In particular the large theme cards
+ * must never receive taps intended for the shortcuts underneath them. */
+static void settings_page(agent_ui_t *ui, lv_obj_t *page)
+{
+    bool radar = page == ui->radar.view;
+    set_visible(ui->settings_menu, page == ui->settings_menu);
+    set_visible(ui->theme_page, page == ui->theme_page);
+    set_visible(ui->radar.view, radar);
+    set_visible(ui->settings_mark, !radar);
+    set_visible(ui->settings_title, !radar);
+    set_visible(ui->settings_back, !radar);
+    set_text(ui->settings_title, page == ui->theme_page ? "主题" : "设置");
+    set_text(ui->settings_back_text, page == ui->theme_page ? "返回设置" : "返回");
+    lv_obj_align(ui->settings_back_arrow, LV_ALIGN_CENTER, page == ui->theme_page ? -32 : -18, 0);
+    if (radar) refresh_radar(&ui->radar);
+}
+
+static void on_settings_page(lv_event_t *event)
+{
+    agent_ui_t *ui = lv_event_get_user_data(event);
+    bool theme = lv_event_get_target(event) == ui->settings_tiles[SETTING_THEME].body;
+    settings_page(ui, theme ? ui->theme_page : ui->radar.view);
+}
+
+static void on_radar_toggle(lv_event_t *event)
+{
+    agent_ui_t *ui = lv_event_get_user_data(event);
+    agent_ui_set_radar_auto(ui, !ui->radar.automatic);
+}
+
+static void create_radar_view(agent_ui_t *ui)
+{
+    radar_view_t *view = &ui->radar;
+    view->automatic = true;
+    view->view = box(ui->settings, 0, 0, 480, 272, BG);
+    lv_obj_add_flag(view->view, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
+    view->title = label(view->view, 14, 8, 130, &agent_font_24, TEXT, "毫米波雷达");
+    view->status = label(view->view, 142, 14, 90, &agent_font_16, MUTED, "");
+    settings_button(ui, view->view, &view->toggle, 244, 8, 118, "自动离席  开", on_radar_toggle);
+    settings_button(ui, view->view, &view->back, 370, 8, 96, "返回设置", on_settings_back);
+    view->plot = panel(view->view, 14, 56, RADAR_PLOT_WIDTH, RADAR_PLOT_HEIGHT, INK);
+    lv_obj_add_event_cb(view->plot, on_radar_draw, LV_EVENT_DRAW_MAIN, view);
+    static const char *const scales[] = {"1 m", "2 m", "3 m"};
+    for (unsigned i = 0; i < 3; ++i) {
+        int y = RADAR_PLOT_HEIGHT - RADAR_ORIGIN_BOTTOM - 9 - (int)(i + 1) * RADAR_PX_PER_METER;
+        view->scale[i] = label(view->plot, RADAR_PLOT_WIDTH / 2 + 5, y, 38, &agent_font_16, MUTED, scales[i]);
+    }
+    view->summary = panel(view->view, 250, 56, 216, RADAR_PLOT_HEIGHT, PANEL);
+    view->target_count = label(view->summary, 14, 12, 186, &agent_font_16, TEXT, "");
+    view->target_position = label(view->summary, 14, 39, 186, &agent_font_16, MUTED, "");
+    view->seat_status = label(view->summary, 14, 80, 186, &agent_font_16, TEXT, "");
+    view->hint = label(view->summary, 14, 107, 186, &agent_font_16, MUTED, "");
+    settings_button(ui, view->summary, &view->calibrate, 11, 147, 92, "标定座位", on_radar_calibrate);
+    settings_button(ui, view->summary, &view->reset, 111, 147, 92, "恢复默认", on_radar_reset);
+}
+
+/* Keep all the decoration inside each item's draw pass. No extra canvases
+ * or hit targets for the grid, the clock digits, or individual icon pixels. */
+static void on_setting_draw(lv_event_t *event)
+{
+    const agent_ui_t *ui = lv_event_get_user_data(event);
+    lv_obj_t *body = lv_event_get_target(event);
+    for (int i = 0; i < SETTING_COUNT; ++i) {
+        if (ui->settings_tiles[i].body != body) continue;
+        lv_area_t area;
+        lv_obj_get_coords(body, &area);
+        desk_draw_setting(lv_event_get_layer(event), &area, (desk_setting_t)i, current_minute(ui),
+                          i == SETTING_AWAY && desk_views_has_review(ui->views));
+        return;
+    }
+}
+
+static void create_settings_menu(agent_ui_t *ui)
+{
+    static const struct { const char *label; lv_event_cb_t open; } items[SETTING_COUNT] = {
+        [SETTING_CLOCK] = {"显示时间", on_clock_open},
+        [SETTING_STREET] = {"街景", on_city},
+        [SETTING_AWAY] = {"离席", on_away},
+        [SETTING_THEME] = {"主题", on_settings_page},
+        [SETTING_USAGE] = {"Token 用量", on_history_open},
+        [SETTING_RADAR] = {"雷达", on_settings_page},
+    };
+    lv_obj_t *menu = ui->settings_menu = box(ui->settings, 0, 52, 480, 220, BG);
+    lv_obj_set_style_bg_opa(menu, LV_OPA_TRANSP, 0);
+    for (int i = 0; i < SETTING_COUNT; ++i) {
+        ui_button_t *tile = &ui->settings_tiles[i];
+        bool shortcut = i < SETTING_THEME;
+        create_button(ui, tile, menu, 16 + (i % 3) * SETTING_STEP, shortcut ? 2 : 102,
+                      SETTING_WIDTH, shortcut ? 92 : 52, &agent_font_16, items[i].label, items[i].open);
+        lv_obj_add_event_cb(tile->body, on_setting_draw, LV_EVENT_DRAW_MAIN, ui);
+        if (shortcut) lv_obj_align(tile->text, LV_ALIGN_BOTTOM_MID, 0, -8);
+        else lv_obj_align(tile->text, LV_ALIGN_LEFT_MID, 39, BUTTON_TEXT_Y_OFFSET);
+    }
+    lv_obj_set_style_text_letter_space(ui->settings_tiles[SETTING_USAGE].text, -1, 0);
+    ui->theme_name = label(ui->settings_tiles[SETTING_THEME].body, 0, 0, LV_SIZE_CONTENT,
+                           &agent_font_16, MUTED, theme_names[ui->theme]);
+    ui->radar_connection = label(ui->settings_tiles[SETTING_RADAR].body, 0, 0, LV_SIZE_CONTENT,
+                                 &agent_font_16, MUTED, "离线");
+    lv_obj_align(ui->theme_name, LV_ALIGN_RIGHT_MID, -26, BUTTON_TEXT_Y_OFFSET);
+    lv_obj_align(ui->radar_connection, LV_ALIGN_RIGHT_MID, -26, BUTTON_TEXT_Y_OFFSET);
+
+    ui->idle_divider = box(menu, 16, 162, 448, 1, EDGE);
+    ui->idle_label = label(menu, 16, 180, 90, &agent_font_16, MUTED, "空闲时钟");
+    for (size_t i = 0; i < IDLE_CHOICE_COUNT; ++i) {
+        create_button(ui, &ui->idle_buttons[i], menu, 112 + (int)i * 90, 170, 82, 40,
+                      &agent_font_16, idle_choices[i].label, on_idle_choice);
+    }
+    agent_ui_set_idle_seconds(ui, AGENT_CLOCK_DEFAULT_SECONDS);
+}
+
+static void on_theme_card_draw(lv_event_t *event)
+{
+    lv_obj_t *body = lv_event_get_target(event);
+    lv_area_t a;
+    lv_obj_get_coords(body, &a);
+    const agent_theme_t *p = lv_event_get_user_data(event);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    int x = a.x1 + 6, y = a.y1 + 6;
+    uint32_t grid = agent_theme_mix(p->grid, p->stage, 156);
+    draw_segment(layer, &fill, p->stage, x, y, THEME_STAGE_WIDTH, 116);
+    for (int i = 11; i < THEME_STAGE_WIDTH - 8; i += 18)
+        draw_segment(layer, &fill, grid, x + i, y + 8, 1, 89);
+    for (int i = 14; i < 96; i += 18)
+        draw_segment(layer, &fill, grid, x + 8, y + i, THEME_STAGE_WIDTH - 16, 1);
+    draw_segment(layer, &fill, p->grid, x + 14, y + 96, THEME_STAGE_WIDTH - 28, 2);
+    if (!lv_obj_has_state(body, LV_STATE_CHECKED)) {
+        draw_segment(layer, &fill, p->edge, x + 23, y + 164, 14, 8);
+        draw_segment(layer, &fill, p->brand, x + 40, y + 164, 14, 8);
+        draw_segment(layer, &fill, p->text, x + 57, y + 164, 14, 8);
+    }
+}
+
+static void create_theme_page(agent_ui_t *ui)
+{
+    ui->theme_page = box(ui->settings, 0, 52, 480, 220, BG);
+    lv_obj_set_style_bg_opa(ui->theme_page, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(ui->theme_page, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < AGENT_THEME_COUNT; ++i) {
         agent_theme_id_t id = (agent_theme_id_t)i;
         const agent_theme_t *palette = agent_theme_palette(id, AGENT_CODEX);
         theme_card_t *card = &ui->theme_cards[i];
-        card->body = panel(ui->settings, 16 + i * (THEME_CARD_WIDTH + THEME_CARD_GAP), 70,
-                           THEME_CARD_WIDTH, 148, palette->panel);
+        card->body = panel(ui->theme_page, 16 + i * (THEME_CARD_WIDTH + THEME_CARD_GAP), 6,
+                           THEME_CARD_WIDTH, 198, palette->panel);
         clickable(card->body, on_theme, ui);
+        lv_obj_add_event_cb(card->body, on_theme_card_draw, LV_EVENT_DRAW_MAIN, (void *)palette);
         set_style_color(card->body, LV_STYLE_BG_COLOR,
                         agent_theme_mix(palette->brand, palette->panel, 54), LV_STATE_PRESSED);
-        lv_obj_t *stage = box(card->body, 5, 5, THEME_STAGE_WIDTH, 103, palette->stage);
-        lv_obj_set_style_radius(stage, 4, 0);
-        uint32_t grid = agent_theme_mix(palette->grid, palette->stage, 156);
-        for (int x = 11; x < THEME_STAGE_WIDTH - 8; x += 18) box(stage, x, 9, 1, 81, grid);
-        for (int y = 17; y < 90; y += 18) box(stage, 8, y, THEME_STAGE_WIDTH - 16, 1, grid);
-        box(stage, 14, 90, THEME_STAGE_WIDTH - 28, 2, palette->grid);
-        create_theme_preview(ui, stage, id, AGENT_CODEX);
+        create_theme_preview(ui, card->body, id, AGENT_CODEX);
         if (id == AGENT_THEME_DEFAULT) {
-            create_theme_preview(ui, stage, id, AGENT_CLAUDE);
-            lv_obj_t *providers = label(stage, 0, 94, THEME_STAGE_WIDTH, &agent_pixel_7,
+            create_theme_preview(ui, card->body, id, AGENT_CLAUDE);
+            lv_obj_t *providers = label(card->body, 5, 107, THEME_STAGE_WIDTH, &agent_pixel_7,
                                         palette->muted, "CODEX / CLAUDE");
             lv_obj_set_style_text_align(providers, LV_TEXT_ALIGN_CENTER, 0);
         }
-
-        card->name = label(card->body, 0, 0, LV_SIZE_CONTENT, &agent_font_24, palette->text, names[i]);
-        card->selected_text = label(card->body, 64, 117, LV_SIZE_CONTENT, &agent_font_16,
+        card->name = label(card->body, 0, 0, LV_SIZE_CONTENT, &agent_font_24, palette->text, theme_names[i]);
+        lv_obj_align(card->name, LV_ALIGN_TOP_MID, 0, 126);
+        card->selected_text = label(card->body, 0, 0, LV_SIZE_CONTENT, &agent_font_16,
                                     agent_theme_mix(palette->brand, palette->text, 164), "已选");
+        lv_obj_align(card->selected_text, LV_ALIGN_TOP_MID, 0, 162);
     }
-    ui->idle_label = label(ui->settings, 16, 234, 106, &agent_font_16, MUTED, "空闲时钟");
-    for (size_t i = 0; i < IDLE_CHOICE_COUNT; ++i) {
-        ui_button_t *button = &ui->idle_buttons[i];
-        settings_button(ui, ui->settings, button, 124 + (int)i * 87, 227, 79, idle_choices[i].label, on_idle_choice);
-    }
-    agent_ui_set_idle_seconds(ui, AGENT_CLOCK_DEFAULT_SECONDS);
+}
+
+static void create_settings(agent_ui_t *ui, lv_obj_t *parent)
+{
+    ui->settings = box(parent, 0, 0, 480, 272, BG);
+    ui->settings_mark = box(ui->settings, 16, 16, 5, 20, EDGE);
+    ui->settings_title = label(ui->settings, 30, 13, 130, &agent_font_24, TEXT, "设置");
+    ui->settings_back = panel(ui->settings, 366, 8, 98, 36, PANEL);
+    ui->settings_back_arrow = label(ui->settings_back, 0, 0, LV_SIZE_CONTENT, &agent_pixel_14, TEXT, "<");
+    ui->settings_back_text = label(ui->settings_back, 0, 0, LV_SIZE_CONTENT, &agent_font_16, TEXT, "返回");
+    lv_obj_align(ui->settings_back_text, LV_ALIGN_CENTER, 10, BUTTON_TEXT_Y_OFFSET);
+    clickable(ui->settings_back, on_settings_back, ui);
+
+    create_settings_menu(ui);
+    create_theme_page(ui);
     create_token_history(ui, parent);
+    create_radar_view(ui);
+    settings_page(ui, ui->settings_menu);
     lv_obj_add_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2342,7 +2706,7 @@ static bool history_differs(const agent_token_history_t *previous, const agent_t
 static void set_history_metric(lv_obj_t *value, uint64_t count, bool available, int width)
 {
     char text[27] = "--";
-    if (available) format_compact_tokens(text, count, "km");
+    if (available) agent_format_compact_tokens(text, count, "km");
     const lv_font_t *font = &agent_font_16;
     if (lv_text_get_width(text, (uint32_t)strlen(text), font, 0) > width)
         font = &agent_pixel_7;
@@ -2487,7 +2851,7 @@ static void update_history_plot(token_history_view_t *view)
     for (unsigned i = 0; i < 3; ++i) {
         char text[27];
         uint64_t level = i == 0 ? view->peak : i == 1 ? view->peak / 2 : 0;
-        format_compact_tokens(text, level, "kmbtpe");
+        agent_format_compact_tokens(text, level, "kmbtpe");
         const lv_font_t *font = lv_text_get_width(text, (uint32_t)strlen(text), &agent_font_16, 0) <= HISTORY_SCALE_WIDTH
                                 ? &agent_font_16 : &agent_pixel_7;
         lv_obj_set_style_text_font(view->scale[i], font, 0);
@@ -2621,7 +2985,7 @@ static void update_history_day_header(token_history_view_t *view)
     for (unsigned i = 0; i < 2 && totals[i]; ++i) {
         char value[27];
         history_visible_model_name(names[i], &view->displayed, top[i] + 1);
-        format_compact_tokens(value, totals[i], "km");
+        agent_format_compact_tokens(value, totals[i], "km");
         name_widths[i] = lv_text_get_width(names[i], (uint32_t)strlen(names[i]), session_title_font(), 0) + 2;
         value_widths[i] = lv_text_get_width(value, (uint32_t)strlen(value), &agent_font_16, 0) + 2;
         combined += group_padding + name_widths[i] + value_widths[i];
@@ -2737,18 +3101,30 @@ static void refresh_token_history(agent_ui_t *ui, bool force)
     }
 }
 
+static void draw_usage_bar(lv_event_t *event)
+{
+    const agent_ui_t *ui = lv_event_get_user_data(event);
+    lv_area_t area;
+    lv_obj_get_coords(ui->usage_entry, &area);
+    if (lv_area_get_width(&area) == USAGE_WAIT_WIDTH) return;
+    desk_draw_meter(lv_event_get_layer(event), area.x1 + 47, area.y1 + 6, true,
+                    ui->usage_percent, ui->usage_fill, ui->usage_track);
+}
+
 static void create_view_entries(agent_ui_t *ui)
 {
-    ui->usage_entry = box(ui->hero, 315, 3, 128, 24, PANEL);
+    ui->usage_entry = box(ui->hero, 443 - USAGE_WIDTH, 3, USAGE_WIDTH, 24, PANEL);
     lv_obj_set_style_radius(ui->usage_entry, 4, 0);
-    ui->usage_label = label(ui->usage_entry, 0, 1, 109, &agent_font_16, MUTED, "");
-    lv_obj_set_style_text_align(ui->usage_label, LV_TEXT_ALIGN_RIGHT, 0);
+    ui->usage_label = label(ui->usage_entry, 5, 4, 38, &agent_font_12, MUTED, "上下文");
+    ui->usage_value = label(ui->usage_entry, 107, 1, 52, &agent_font_16, MUTED, "");
+    lv_obj_set_style_text_align(ui->usage_value, LV_TEXT_ALIGN_CENTER, 0);
     ui->usage_arrow = label(ui->usage_entry, 114, 6, 12, &agent_pixel_14, MUTED, ">");
+    lv_obj_align(ui->usage_arrow, LV_ALIGN_RIGHT_MID, -2, 0);
     clickable(ui->usage_entry, on_context, ui);
     lv_obj_add_flag(ui->usage_entry, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_ext_click_area(ui->usage_entry, 4);
     set_visible(ui->usage_entry, false);
-    ui->usage_bar = box(ui->usage_entry, 4, 22, 1, 2, MUTED);
+    lv_obj_add_event_cb(ui->usage_entry, draw_usage_bar, LV_EVENT_DRAW_MAIN, ui);
     /* The leftmost thought bubble starts at x=41 in the hero stage. */
     ui->team_badge = box(ui->stage, 2, 2, 38, 18, PANEL);
     lv_obj_set_style_radius(ui->team_badge, 4, 0);
@@ -2762,6 +3138,7 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     agent_ui_t *ui = lv_malloc_zeroed(sizeof(*ui));
     if (!ui) return NULL;
     ui->model = model;
+    ui->log_window = DESK_LOG_WINDOW_DEFAULT;
     ui->last_state = -1;
     ui->last_provider = -1;
     ui->show_initial_selection = model->selected != 0;
@@ -2913,8 +3290,9 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     ui->overlay = box(ui->root, 0, 0, 480, 272, BG);
     lv_obj_add_flag(ui->overlay, LV_OBJ_FLAG_CLICKABLE);
     ui->dialog_title = label(ui->overlay, 15, 8, 190, &agent_font_24, TEXT, "会话详情");
-    create_button(ui, &ui->tools_tab, ui->overlay, 14, 7, 112, 36, &agent_font_16, "工具记录", on_detail_tab);
-    create_button(ui, &ui->files_tab, ui->overlay, 134, 7, 128, 36, &agent_font_16, "改动文件", on_detail_tab);
+    create_button(ui, &ui->call_tab, ui->overlay, 14, 7, 104, 36, &agent_font_16, "调用详情", on_detail_tab);
+    create_button(ui, &ui->tools_tab, ui->overlay, 126, 7, 104, 36, &agent_font_16, "工具记录", on_detail_tab);
+    create_button(ui, &ui->files_tab, ui->overlay, 238, 7, 122, 36, &agent_font_16, "改动文件", on_detail_tab);
     ui->modal_close = panel(ui->overlay, 378, 7, 88, 38, PANEL);
     lv_obj_set_ext_click_area(ui->modal_close, 3);
     ui->modal_close_text = label(ui->modal_close, 0, 0, LV_SIZE_CONTENT, &agent_font_16, TEXT, "关闭");
@@ -2934,14 +3312,20 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     lv_obj_set_style_width(scroll, 3, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(scroll, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
     lv_obj_set_flex_flow(scroll, LV_FLEX_FLOW_COLUMN);
-    /* Fit three ordinary two-line calls without exposing the next heading. */
-    lv_obj_set_style_pad_row(scroll, 6, 0);
     for (size_t i = 0; i < DETAIL_ROW_COUNT; ++i) {
         detail_row_t *row = &ui->rows[i];
         row->heading = box(scroll, 0, 0, DETAIL_ROW_WIDTH, 22, PANEL);
         lv_obj_set_style_bg_opa(row->heading, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(row->heading, LV_OPA_COVER, LV_STATE_PRESSED);
+        clickable(row->heading, on_tool_row, ui);
+        lv_obj_add_event_cb(row->heading, on_tool_row, LV_EVENT_PRESSED, ui);
         row->name = label(row->heading, 0, 0, DETAIL_ROW_WIDTH, session_title_font(), MUTED, "");
+        lv_obj_align(row->name, LV_ALIGN_LEFT_MID, 0, 0);
         lv_label_set_long_mode(row->name, LV_LABEL_LONG_DOT);
+        row->summary = label(row->heading, 0, 0, 1, session_title_font(), MUTED, "");
+        lv_obj_align(row->summary, LV_ALIGN_LEFT_MID, 120, 0);
+        row->arrow = label(row->heading, 0, 0, 12, &agent_pixel_14, TEXT, ">");
+        lv_obj_align(row->arrow, LV_ALIGN_RIGHT_MID, 0, 0);
         row->outcome = label(row->heading, DETAIL_ROW_WIDTH - 146, 0, 146, &agent_font_16, TEXT, "");
         lv_obj_set_style_text_align(row->outcome, LV_TEXT_ALIGN_RIGHT, 0);
         row->preview = label(scroll, 0, 0, DETAIL_ROW_WIDTH, session_title_font(), TEXT, "");
@@ -2953,7 +3337,7 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     create_interaction_view(ui);
     create_settings(ui, parent);
     create_clock(ui, parent);
-    desk_host_t host = {session_title_font(), model, &ui->sprites.views, ui, view_request, leave_view};
+    desk_host_t host = {session_title_font(), model, &ui->sprites.views, ui, view_request, leave_view, &ui->log_window};
     ui->views = desk_views_create(parent, &host);
     if (!ui->views) {
         agent_ui_destroy(ui);
@@ -3034,13 +3418,18 @@ static void update_session_jumps(agent_ui_t *ui, const agent_theme_t *theme)
     ui->jump_theme = theme;
 }
 
+static bool file_tool(const char *tool)
+{
+    return !strcmp(tool, "Read") || !strcmp(tool, "Edit") || !strcmp(tool, "Write") ||
+           !strcmp(tool, "MultiEdit") || !strcmp(tool, "NotebookEdit");
+}
+
 /* Keep the file name visible even for absolute CLI paths. The detail view
  * always keeps the original, sanitized preview. */
 static void fit_tool_preview(char *out, size_t capacity, const char *tool, const char *text, int width)
 {
     const lv_font_t *font = session_title_font();
-    if ((!strcmp(tool, "Read") || !strcmp(tool, "Edit") || !strcmp(tool, "Write") ||
-         !strcmp(tool, "MultiEdit") || !strcmp(tool, "NotebookEdit")) && !strchr(text, '\n')) {
+    if (file_tool(tool) && !strchr(text, '\n')) {
         const char *file = text, *parent = text;
         for (const char *p = text; *p; ++p) {
             if ((*p == '/' || *p == '\\') && p[1]) {
@@ -3116,7 +3505,7 @@ static void update_daily_panel(agent_ui_t *ui)
     ui->daily_minute = minute;
 
     char number[27] = "--", text[64];
-    if (has_tokens) format_compact_tokens(number, tokens->total, "kmbtpe");
+    if (has_tokens) agent_format_compact_tokens(number, tokens->total, "kmbtpe");
     if (ui->shortcut == SHORTCUT_CLOCK) {
         set_text(ui->shortcut_caption, "CLOCK");
         set_text(ui->shortcut_title, "桌面时钟");
@@ -3153,7 +3542,7 @@ static void update_recent_panel(agent_ui_t *ui)
 {
     const agent_session_t *s = &ui->model->sessions[ui->model->selected];
     bool single = ui->visible_count == 1 && s->agent == AGENT_CLAUDE;
-    bool tools = single && s->last_tool[0];
+    bool tools = single && s->last_tool[0] && s->previous_count;
     bool daily = ui->visible_count < 2 && !tools;
     shortcut_t shortcut = SHORTCUT_NONE;
     if (single && s->changed_count) shortcut = SHORTCUT_FILES;
@@ -3187,19 +3576,19 @@ static void update_recent_panel(agent_ui_t *ui)
     snprintf(text, sizeof(text), "工具记录  ·  本轮 %" PRIu32 " 次", s->tool_count);
     set_text(ui->recent_heading, text);
     for (size_t i = 0; i < 2; ++i) {
-        /* The current command is already in the hero. Prefer two earlier calls. */
-        size_t index = s->previous_count >= 2 ? i + 1 : i;
-        bool present = index <= s->previous_count;
+        /* The most recent call already has its own card above this list. */
+        bool present = i < s->previous_count;
         set_visible(ui->recent_tools[i], present);
         set_visible(ui->recent_previews[i], present);
         if (!present) {
             set_visible(ui->recent_results[i], false);
             continue;
         }
-        const agent_tool_outcome_t *outcome = index ? &s->previous_tools[index - 1].outcome : &s->last_outcome;
+        const agent_past_tool_t *past = &s->previous_tools[i];
+        const agent_tool_outcome_t *outcome = &past->outcome;
         render_outcome(ui->recent_results[i], outcome, theme, true);
-        const char *name = index ? s->previous_tools[index - 1].name : s->last_tool;
-        const char *preview = index ? s->previous_tools[index - 1].preview : s->detail;
+        const char *name = past->name;
+        const char *preview = past->preview;
         if (strncmp(preview, "Tool: ", 6) == 0 && !strcmp(preview + 6, name)) preview = "";
         int width = preview[0] ? 73 : outcome->status ? 254 : 274;
         lv_obj_set_width(ui->recent_tools[i], width);
@@ -3297,12 +3686,77 @@ static void update_clock_mode(agent_ui_t *ui, uint64_t now)
         show_clock(ui, CLOCK_AUTOMATIC);
 }
 
+void agent_ui_radar_sample(agent_ui_t *ui, agent_radar_presence_t presence,
+                           const agent_radar_point_t *points, size_t count)
+{
+    radar_view_t *view = &ui->radar;
+    if ((unsigned)presence > AGENT_RADAR_AWAY) presence = AGENT_RADAR_OFFLINE;
+    if (!points || presence == AGENT_RADAR_OFFLINE) count = 0;
+    if (count > AGENT_RADAR_TARGET_LIMIT) count = AGENT_RADAR_TARGET_LIMIT;
+    if (view->presence == presence && view->count == count &&
+        (!count || !memcmp(points, view->points, count * sizeof(*points)))) return;
+    if ((view->presence == AGENT_RADAR_OFFLINE) != (presence == AGENT_RADAR_OFFLINE))
+        set_text(ui->radar_connection, presence == AGENT_RADAR_OFFLINE ? "离线" : "在线");
+    view->presence = presence;
+    view->count = count;
+    if (count) memcpy(view->points, points, count * sizeof(*points));
+    refresh_radar(view);
+}
+
+void agent_ui_set_radar_seat(agent_ui_t *ui, agent_radar_point_t center)
+{
+    radar_view_t *view = &ui->radar;
+    view->seat = agent_radar_calibrated(center) ? center : (agent_radar_point_t){0};
+    refresh_radar(view);
+}
+
+agent_radar_point_t agent_ui_get_radar_seat(const agent_ui_t *ui)
+{
+    return ui->radar.seat;
+}
+
+void agent_ui_set_radar_auto(agent_ui_t *ui, bool enabled)
+{
+    ui->radar.automatic = enabled;
+    refresh_radar(&ui->radar);
+}
+
+bool agent_ui_radar_auto(const agent_ui_t *ui)
+{
+    return ui->radar.automatic;
+}
+
+static void update_radar_mode(agent_ui_t *ui)
+{
+    radar_view_t *view = &ui->radar;
+    desk_page_t page = desk_views_page(ui->views);
+    if (page != DESK_AWAY) view->auto_entered = false;
+    if (view->presence == AGENT_RADAR_SEATED) view->consumed = false;
+    if (view->presence != AGENT_RADAR_AWAY || view->consumed) return;
+    /* One journal per departure. Manual return, an unfinished review and
+     * disabling detection all suppress re-entry until a confirmed return. */
+    if (!view->automatic || page == DESK_AWAY || desk_views_has_review(ui->views)) {
+        view->consumed = true;
+        return;
+    }
+    if (agent_ui_settings_visible(ui) || agent_ui_details_visible(ui) || ui->clock_mode == CLOCK_MANUAL ||
+        !lv_obj_has_flag(ui->interaction.screen, LV_OBJ_FLAG_HIDDEN)) return;
+    if (ui->clock_mode == CLOCK_AUTOMATIC) show_clock(ui, CLOCK_HIDDEN);
+    view->consumed = view->auto_entered = true;
+    open_view(ui, DESK_AWAY);
+}
+
 void agent_ui_update(agent_ui_t *ui, uint64_t now, bool playing)
 {
     ui->now_ms = now;
     ui->playing = playing;
+    update_radar_mode(ui);
     if (desk_views_page(ui->views) != DESK_HOME) {
         desk_views_update(ui->views, now, current_minute(ui), lv_label_get_text(ui->clock_date), ui->theme);
+        /* Freeze the journal only after including this frame and its time.
+         * Losing the stream is not evidence that somebody has returned. */
+        if (ui->radar.auto_entered && ui->radar.presence == AGENT_RADAR_SEATED &&
+            desk_views_page(ui->views) == DESK_AWAY) desk_views_back(ui->views);
         return;
     }
     update_clock_mode(ui, now);
@@ -3341,30 +3795,36 @@ static void cache_tool_history(agent_ui_t *ui, const agent_session_t *session)
 
 static void update_details(agent_ui_t *ui, const agent_session_t *session)
 {
-    bool history = session->last_tool[0] && session->tool_count;
-    bool tabs = session->changed_count > 0;
-    bool has_count = history || (tabs && ui->files_active);
-    set_session_name(ui->modal_context, &ui->modal_label, session, has_count ? 222 : DIALOG_CONTEXT_WIDTH);
+    bool has_tools = session->last_tool[0] && session->tool_count;
+    bool has_files = session->changed_count > 0;
+    bool tabs = has_tools || has_files;
+    set_session_name(ui->modal_context, &ui->modal_label, session, tabs ? 222 : DIALOG_CONTEXT_WIDTH);
     if (ui->modal_detail_current || lv_obj_is_scrolling(ui->modal_scroll)) return;
 
     char text[AGENT_DETAIL_CAPACITY];
-    if (ui->files_active && !tabs) {
-        ui->files_active = false;
+    if ((ui->detail_mode == DETAIL_FILES && !has_files) || (ui->detail_mode == DETAIL_HISTORY && !has_tools) ||
+        (ui->detail_number && (!has_tools || ui->detail_number > session->tool_count ||
+                               session->tool_count - ui->detail_number > session->previous_count))) {
+        ui->detail_mode = DETAIL_CALL;
+        ui->detail_number = 0;
         lv_obj_scroll_to_y(ui->modal_scroll, 0, LV_ANIM_OFF);
     }
-    const char *title = history ? "工具记录" : "会话详情";
+    bool history = ui->detail_mode == DETAIL_HISTORY;
+    bool files = ui->detail_mode == DETAIL_FILES;
     set_visible(ui->dialog_title, !tabs);
-    set_visible(ui->tools_tab.body, tabs);
-    set_visible(ui->files_tab.body, tabs);
+    set_visible(ui->call_tab.body, tabs);
+    set_visible(ui->tools_tab.body, has_tools);
+    set_visible(ui->files_tab.body, has_files);
     if (tabs) {
-        set_text(ui->tools_tab.text, title);
         snprintf(text, sizeof(text), "改动文件 %u", (unsigned)session->changed_count);
         set_text(ui->files_tab.text, text);
-        lv_obj_set_state(ui->tools_tab.body, LV_STATE_CHECKED, !ui->files_active);
-        lv_obj_set_state(ui->files_tab.body, LV_STATE_CHECKED, ui->files_active);
-    } else set_text(ui->dialog_title, title);
-    set_visible(ui->modal_count, has_count);
-    if (ui->files_active) {
+        lv_obj_set_x(ui->files_tab.body, has_tools ? 238 : 126);
+        lv_obj_set_state(ui->call_tab.body, LV_STATE_CHECKED, !history && !files);
+        lv_obj_set_state(ui->tools_tab.body, LV_STATE_CHECKED, history);
+        lv_obj_set_state(ui->files_tab.body, LV_STATE_CHECKED, files);
+    } else set_text(ui->dialog_title, session->detail[0] ? "调用详情" : "会话详情");
+    set_visible(ui->modal_count, files || has_tools);
+    if (files) {
         snprintf(text, sizeof(text), "本轮最近 %u 个文件", (unsigned)session->changed_count);
         set_text(ui->modal_count, text);
     } else if (history) {
@@ -3374,18 +3834,28 @@ static void update_details(agent_ui_t *ui, const agent_session_t *session)
             snprintf(text, sizeof(text), "最近 %u 条  ·  本轮 %" PRIu32 " 次",
                      (unsigned)session->previous_count + 1, session->tool_count);
         set_text(ui->modal_count, text);
+    } else if (has_tools) {
+        set_text(ui->modal_count, ui->detail_number ? "选中调用" : "最近一次调用");
     }
     const agent_theme_t *theme = agent_theme_palette(ui->theme, session->agent);
-    size_t count = ui->files_active ? session->changed_count : history ? 1 + session->previous_count : 1;
+    size_t count = files ? session->changed_count : history ? 1 + session->previous_count : 1;
+    lv_obj_set_style_pad_row(ui->modal_scroll, history ? 1 : 6, 0);
     for (size_t i = 0; i < DETAIL_ROW_COUNT; ++i) {
         detail_row_t *row = &ui->rows[i];
-        set_visible(row->heading, i < count && (history || ui->files_active));
+        set_visible(row->heading, i < count && (has_tools || files));
         if (i >= count) {
             set_visible(row->preview, false);
             continue;
         }
+        lv_obj_set_height(row->heading, history ? 32 : 22);
+        if (history) lv_obj_add_flag(row->heading, LV_OBJ_FLAG_CLICKABLE);
+        else lv_obj_remove_flag(row->heading, LV_OBJ_FLAG_CLICKABLE);
+        set_visible(row->summary, history);
+        set_visible(row->arrow, history);
+        lv_obj_set_width(row->name, history ? 114 : DETAIL_ROW_WIDTH);
+        lv_obj_align(row->outcome, LV_ALIGN_RIGHT_MID, history ? -20 : 0, 0);
         const char *preview = ui->detail_source;
-        if (ui->files_active) {
+        if (files) {
             const char *path = session->changed_files[i];
             const char *name = file_name(path);
             agent_ui_fit_project_name(text, sizeof(text), name, DETAIL_ROW_WIDTH);
@@ -3402,18 +3872,29 @@ static void update_details(agent_ui_t *ui, const agent_session_t *session)
             }
             continue;
         }
-        if (history) {
-            const agent_past_tool_t *past = i ? &session->previous_tools[i - 1] : NULL;
+        if (has_tools) {
+            size_t index = ui->detail_number ? session->tool_count - ui->detail_number : i;
+            const agent_past_tool_t *past = index ? &session->previous_tools[index - 1] : NULL;
             const agent_tool_outcome_t *outcome = past ? &past->outcome : &session->last_outcome;
             const char *name = past ? past->name : session->last_tool;
             char heading[AGENT_TOOL_NAME_CAPACITY + 20];
-            snprintf(heading, sizeof(heading), "#%" PRIu32 "   %s", session->tool_count - (uint32_t)i, name);
-            agent_ui_fit_text(text, sizeof(text), heading, outcome->status ? DETAIL_ROW_WIDTH - 150 : DETAIL_ROW_WIDTH,
-                              session_title_font());
+            snprintf(heading, sizeof(heading), "#%" PRIu32 "   %s", session->tool_count - (uint32_t)index, name);
+            int width = history ? 114 : outcome->status ? DETAIL_ROW_WIDTH - 150 : DETAIL_ROW_WIDTH;
+            agent_ui_fit_text(text, sizeof(text), heading, width, session_title_font());
             set_text(row->name, text);
             render_outcome(row->outcome, outcome, theme, false);
             if (past) preview = past->preview;
             if (!strncmp(preview, "Tool: ", 6) && !strcmp(preview + 6, name)) preview = "";
+            if (history) {
+                int room = DETAIL_ROW_WIDTH - 140 - (outcome->status ? 150 : 0);
+                if (file_tool(name) && !strchr(preview, '\n'))
+                    agent_ui_fit_project_name(text, sizeof(text), file_name(preview), room);
+                else agent_ui_fit_text(text, sizeof(text), preview, room, session_title_font());
+                lv_obj_set_width(row->summary, room);
+                set_text(row->summary, text);
+                set_visible(row->preview, false);
+                continue;
+            }
         }
         set_visible(row->preview, preview[0]);
         if (!preview[0]) continue;
@@ -3519,42 +4000,57 @@ static void update_dashboard(agent_ui_t *ui, uint64_t now, bool playing)
     set_visible(ui->action_button, has_session);
     set_text(ui->title, has_session ? agent_state_title(state) : ui->session_total ? "暂无在线会话" : "等待会话");
     set_color(ui->title, agent_theme_mix(accent, theme->text, 184));
-    const char *connection_text = has_session && s->connected ? "已连接" : "已断线";
-    uint32_t connection_color = has_session && s->connected ? CONNECTED : agent_theme_state_color(provider, AGENT_OFFLINE);
+    bool online = has_session && s->connected;
+    const char *connection_text = !online ? "已断线" : s->demo ? "模拟中" : "已连接";
+    uint32_t connection_color = online ? CONNECTED : agent_theme_state_color(provider, AGENT_OFFLINE);
     set_text(ui->connection, connection_text);
     set_color(ui->connection, connection_color);
     set_bg(ui->connection_dot, connection_color);
-    bool show_context = has_session && s->connected && s->agent == AGENT_CLAUDE &&
-                        (s->context.count || s->context.compacting) && !s->demo;
-    bool show_count = !show_context && has_session && s->tool_count && ui->visible_count > 1;
-    set_visible(ui->usage_entry, show_context);
-    if (show_context) {
-        char text[40];
-        if (s->context.compacting) strcpy(text, "上下文压缩中");
-        else snprintf(text, sizeof(text), "上下文 %u%%", s->context.samples[s->context.count - 1]);
-        set_text(ui->usage_label, text);
-        unsigned pct = s->context.count ? s->context.samples[s->context.count - 1] : 0;
-        uint32_t pct_color = pct >= 90 ? 0xFF968F : pct >= 75 ? 0xFFD379 :
-                             agent_theme_mix(theme->brand, theme->text, 152);
-        set_color(ui->usage_label, pct_color);
-        set_color(ui->usage_arrow, pct_color);
-        set_visible(ui->usage_bar, pct != 0);
-        if (pct) {
-            int width = (int)(pct * 120 / 100);
-            set_bg(ui->usage_bar, pct_color);
-            if (lv_obj_get_width(ui->usage_bar) != width) lv_obj_set_width(ui->usage_bar, width);
+    bool has_context = s->context.count || s->context.compacting;
+    int context_width = has_context ? USAGE_WIDTH : USAGE_WAIT_WIDTH;
+    bool show_count = !has_context && has_session && s->tool_count && ui->visible_count > 1;
+    bool show_badge = (has_session && s->demo) || show_count;
+    set_visible(ui->usage_entry, online);
+    if (online) {
+        if (lv_obj_get_style_width(ui->usage_entry, LV_PART_MAIN) != context_width) {
+            lv_obj_set_width(ui->usage_entry, context_width);
+            lv_obj_set_x(ui->usage_entry, 443 - context_width);
+        }
+        desk_usage_t usage = desk_context_usage(&s->context, ui->log_window);
+        uint32_t color = !has_context ? theme->muted :
+                         usage.percent >= 90 ? 0xFF968F : usage.percent >= 75 ? 0xFFD379 :
+                         agent_theme_mix(theme->brand, theme->text, 152);
+        uint32_t track = agent_theme_mix(theme->muted, theme->panel, 84);
+        set_visible(ui->usage_value, has_context);
+        set_text(ui->usage_value, s->context.compacting ? "压缩中" : usage.text);
+        set_color(ui->usage_value, color);
+        set_color(ui->usage_label, has_context ? theme->text : theme->muted);
+        set_color(ui->usage_arrow, color);
+        if (ui->usage_percent != usage.percent || ui->usage_fill != color || ui->usage_track != track) {
+            ui->usage_percent = usage.percent;
+            ui->usage_fill = color;
+            ui->usage_track = track;
+            lv_obj_invalidate(ui->usage_entry);
         }
     }
-    bool team = has_session && s->connected && s->agent == AGENT_CLAUDE && s->worker_count;
+    bool team = online && s->agent == AGENT_CLAUDE && s->worker_count;
     set_visible(ui->team_badge, team);
     if (team) {
         char text[32];
         snprintf(text, sizeof(text), "小队 %u", s->worker_count);
         set_text(ui->team_text, text);
     }
-    set_visible(ui->demo_mode, (has_session && s->demo) || show_count);
+    int reserved = online ? context_width + (show_badge ? 7 : 3) : 0;
+    set_visible(ui->demo_mode, show_badge);
+    if (show_badge) {
+        int badge_x = 343 - reserved;
+        if (lv_obj_get_x(ui->demo_mode) != badge_x) lv_obj_set_x(ui->demo_mode, badge_x);
+        reserved += s->demo && online ? 40 : 106;
+    }
     if (s->demo) {
-        set_text(ui->demo_mode, playing ? "模拟 · 播放" : "模拟 · 暂停");
+        const char *mode = playing ? "播放" : "暂停";
+        if (!online) mode = playing ? "模拟 · 播放" : "模拟 · 暂停";
+        set_text(ui->demo_mode, mode);
         set_color(ui->demo_mode, playing ? agent_theme_mix(theme->brand, theme->text, 168) : theme->muted);
     } else if (show_count) {
         char count[32];
@@ -3564,7 +4060,6 @@ static void update_dashboard(agent_ui_t *ui, uint64_t now, bool playing)
     }
     if (has_session) {
         char elapsed[32];
-        int reserved = show_context ? 131 : s->demo || show_count ? 106 : 0;
         set_session_name(ui->context, &ui->hero_label, s, HERO_CONTEXT_WIDTH - reserved);
         update_action(ui, s, theme);
         agent_format_elapsed(elapsed, sizeof(elapsed), s, now);
@@ -3618,8 +4113,25 @@ bool agent_ui_clock_visible(const agent_ui_t *ui)
     return ui->clock_mode != CLOCK_HIDDEN;
 }
 
+void agent_ui_set_log_window(agent_ui_t *ui, uint32_t tokens)
+{
+    ui->log_window = tokens == DESK_LOG_WINDOW_SMALL ? tokens : DESK_LOG_WINDOW_DEFAULT;
+}
+
+uint32_t agent_ui_log_window(const agent_ui_t *ui)
+{
+    return ui->log_window;
+}
+
 void agent_ui_set_clock_time(agent_ui_t *ui, const struct tm *local_time)
 {
+    int last = current_minute(ui);
+    int next = local_time ? local_time->tm_hour * 60 + local_time->tm_min : -1;
+    if (next != last) {
+        lv_obj_invalidate(ui->settings_tiles[SETTING_CLOCK].body);
+        if (next < 0 || last < 0 || next / 60 != last / 60)
+            lv_obj_invalidate(ui->settings_tiles[SETTING_STREET].body);
+    }
     if (!local_time) {
         for (unsigned i = 0; i < 2; ++i) set_clock_card(&ui->clock_cards[i], "--", false);
         ui->clock_time_known = false;
@@ -3627,7 +4139,7 @@ void agent_ui_set_clock_time(agent_ui_t *ui, const struct tm *local_time)
         set_text(ui->clock_date, "等待时间");
         return;
     }
-    unsigned minute = (unsigned)(local_time->tm_hour * 60 + local_time->tm_min);
+    unsigned minute = (unsigned)next;
     if (!ui->clock_time_known || minute != ui->clock_minute) {
         bool animate = ui->clock_time_known && agent_ui_clock_visible(ui) &&
                        minute == (ui->clock_minute + 1) % (24 * 60);
@@ -3658,12 +4170,16 @@ void agent_ui_details(agent_ui_t *ui, bool visible)
     if (!open && agent_ui_details_visible(ui)) {
         for (size_t i = 0; i < DETAIL_ROW_COUNT; ++i) {
             lv_label_set_text_static(ui->rows[i].name, "");
+            lv_label_set_text_static(ui->rows[i].summary, "");
             lv_label_set_text_static(ui->rows[i].preview, "");
             lv_label_set_text_static(ui->rows[i].outcome, "");
         }
         ui->modal_detail_current = false;
     }
-    if (!open) ui->files_active = false;
+    if (!open) {
+        ui->detail_mode = DETAIL_CALL;
+        ui->detail_number = ui->pressed_tool_number = 0;
+    }
     if (opening) {
         const agent_session_t *session = &ui->model->sessions[ui->model->selected];
         ui->modal_detail_current = false;
@@ -3685,16 +4201,24 @@ void agent_ui_settings(agent_ui_t *ui, bool visible)
         if (!visible) desk_views_back(ui->views);
         return;
     }
-    if (visible) set_text(ui->away_button.text, desk_views_has_review(ui->views) ? "回顾" : "离席");
+    if (visible) set_text(ui->settings_tiles[SETTING_AWAY].text, desk_views_has_review(ui->views) ? "回顾" : "离席");
     ui->history_return_clock = CLOCK_HIDDEN;
     ui->history_return_dashboard = false;
     bool returning = !visible && agent_ui_settings_visible(ui);
     if (visible) agent_ui_details(ui, false);
     set_history_picker_visible(&ui->token_history, false);
     set_visible(ui->token_history.view, false);
+    settings_page(ui, ui->settings_menu);
     set_visible(ui->root, !visible);
     set_visible(ui->settings, visible);
     if (returning) update_dashboard(ui, ui->now_ms, ui->playing);
+}
+
+void agent_ui_settings_back(agent_ui_t *ui)
+{
+    if (agent_ui_token_history_visible(ui)) leave_history(ui);
+    else if (lv_obj_has_flag(ui->settings_menu, LV_OBJ_FLAG_HIDDEN)) settings_page(ui, ui->settings_menu);
+    else agent_ui_settings(ui, false);
 }
 
 bool agent_ui_settings_visible(const agent_ui_t *ui)

@@ -80,7 +80,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-hoo
 
 ### 上下文状态栏
 
-升级后重新执行 `--install-claude-hooks`，再重启 Claude Code。安装器在没有 `statusLine` 时注册一个显示 `Context 41%` 这类文本的命令，已有自定义状态栏会保留。原生客户端只转发会话 ID 和 [Claude Code 状态栏](https://code.claude.com/docs/en/statusline)给出的 `context_window.used_percentage`。桥接在内存中对会话 ID 取哈希，用它匹配会话。数值按百分比取整，最多保留最近 12 个有变化的读数。没有有效样本时隐藏入口。只有收到压缩事件及前后的采样，页面才显示这次压缩的差值。这里不推算账号额度。
+升级后重新执行 `--install-claude-hooks`，再重启 Claude Code。点在线会话右上角的「上下文」即可查看。安装器不会添加新的状态栏进程，已有的自定义 `statusLine` 原样保留。旧版由 Agent Desk 注册的状态栏随升级更新路径和端口。
+
+**默认读取本机日志。** 桥接复用每日用量统计的读取位置，在 `$CLAUDE_CONFIG_DIR/projects/*/*.jsonl` 里按主会话和当前轮次匹配记录。默认配置目录为 `~/.claude`。沿用统计线程约 5 秒一次的检查周期，只在已经读到新记录时取样。首次扫描可能需要更长时间。文件未变时不重读正文，遇到未写完的行会等待续写。这个过程不改写日志、不调用模型，也不增加任何 Claude 钩子。
+
+小屏使用最近一次请求的 `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`。日志通常不提供窗口上限。设备默认按 `1m` 估算，点[上下文进度条](使用手册.md#上下文进度条)可切换到 `200k`。例如 `70.2k` 显示为 `7%` 或 `35%`。设备记住选择，只有日志估算会使用它。下方趋势图按最近最多 12 次采样的峰值缩放。
+
+关闭会话持久化、日志尚未写入或缺少有效用量时，页面等待数据。桥接只发送输入量、峰值和短趋势。改动参考窗口在设备本地生效，电脑无需重读日志或增发 USB 数据。
+
+**可选的状态栏百分比。** 收到 [Claude Code 状态栏](https://code.claude.com/docs/en/statusline#context-window-fields)的 `context_window.used_percentage` 后，本会话优先显示该值，包括 0%。百分比按整数取整，最多保留 12 个有变化的读数，收到压缩事件及前后读数时显示压缩差值。日志趋势与百分比趋势分开处理。
+
+**从自己的 `statusline.js` 转发百分比**　使用日志估算时不需要改脚本。要转发 Claude 的读数，把 [agent-desk-context.cjs](../bridge/agent-desk-context.cjs) 或 Windows 桥接包里的同名文件复制到脚本旁边。直接复用脚本读取并解析的完整对象，下面用 `data` 代表它。保留原有的标准输入、格式和输出。
+
+```js
+// CommonJS，放在解析 JSON 之后
+require('./agent-desk-context.cjs')(data)
+```
+
+```js
+// ES 模块，导入放在文件顶部
+import reportContext from './agent-desk-context.cjs'
+// 在原有代码解析出 data 后调用
+reportContext(data)
+```
+
+两种写法选一种。无需安装 npm 包。脚本应自然退出，若有 `process.exit()`，可在异步函数内先 `await` 调用。默认向本机 `127.0.0.1:47824/context` 发送带 `claude-` 前缀的会话 ID 哈希和整数百分比。自定义端口可作为第二个参数传入。没有有效数值、连接失败或超过 150 毫秒都会静默返回 `false`。同机的 Agent Desk 桥接和会话钩子仍需运行。
 
 自定义状态栏若已用 PowerShell 读取原始 JSON，可在现有脚本中加一条转发命令。下面假设 `$json` 保存读入的原文，按实际解压目录和端口替换。脚本继续照常生成自己的状态栏。
 
@@ -88,13 +112,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-hoo
 $json | & 'C:\AgentDesk\AgentDeskHook.exe' hook --agent claude --port 47824 --context-only
 ```
 
-源码版使用 `bridge\bin\AgentDeskHook.exe` 的完整路径。`--context-only` 不输出任何文本。自动注册的状态栏使用 `--context`，桥接离线时仍在本机显示百分比。收到重复百分比不会重复采样，单独的状态栏更新也不会创建会话或延长在线时间。
+源码版使用 `bridge\bin\AgentDeskHook.exe` 的完整路径。`--context-only` 不输出任何文本。旧版自动注册的状态栏使用 `--context`，桥接离线时仍在本机显示百分比。收到重复百分比不会重复采样，单独的状态栏更新也不会创建会话或延长在线时间。
+
+**Codex**　桥接从本地会话日志的 `token_count` 读取 `info.last_token_usage.total_tokens` 和 `info.model_context_window`，用两者的比值估算当前占用。缺少有效窗口大小或用量时继续等待。遇到 `compacted` 后，用下一次采样更新压缩后的比例。Claude 与 Codex 按会话分别记录，和账号额度、每日累计用量分开显示。
 
 ### 像素小队和离席回顾
 
 [子代理事件](https://code.claude.com/docs/en/hooks#subagentstart)按会话标识与匿名成员 ID 匹配，未观察到开始的子代理不会新建工位。点小队角色进入，每页可查看主会话与两名子代理，最多保留八名成员。成员的工具记录单独更新，不计入主会话的调用次数。后台成员刚返回时可跨过紧接着的一次自动提示，在后续新一轮清理。
 
-「设置 → 夜景」与「设置 → 离席」支持 Claude Code 和 Codex。回顾按会话归并，只在本次设备运行期间保留，关闭回顾后清除。触摸记录会定位仍在线的会话，不能直接批准工具请求。详见[小屏操作](使用手册.md#小队上下文和离席回顾)。
+「设置 → [街景](使用手册.md#会话街景)」按本地时间显示早上、中午、下午和夜晚。亮窗优先显示会话名，无名称时回退到项目名。Claude Code 和 Codex 都支持手动离席和 LD2450 自动离席。回顾按会话归并，只在本次设备运行期间保留，点「完成」后清除。触摸记录会定位仍在线的会话，不能直接批准工具请求。详见[小屏操作](使用手册.md#小队上下文和离席回顾)。
 
 ### 切换会话和查看今日用量
 
@@ -183,7 +209,7 @@ Codex 的审批通过用户级 `PermissionRequest` 钩子接入。首次在 Code
 
 ## 状态规则
 
-Claude 通过 `command` 和 `args` 直接启动 `AgentDeskHook.exe`。表中所有状态钩子都设置了 `"async": true`，Claude 可继续工作。只有 `PermissionRequest` 匹配五种受支持的审批工具，以及 `PreToolUse` 匹配 `AskUserQuestion` 时，才会额外运行同步的 `--interaction` 钩子。它们等待屏幕提交，未连接设备或无法显示时直接交回终端。[Claude Code 后台钩子](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background)
+Claude 通过 `command` 和 `args` 直接启动 `AgentDeskHook.exe`。普通状态由[后台钩子](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background)上报。原生客户端的 `Stop`、`SessionEnd` 在返回前完成本机投递，以降低 `claude -p` 退出时丢失结束事件的概率。这两项不等待设备，也不返回决定。只有 `PermissionRequest` 匹配五种受支持的审批工具，以及 `PreToolUse` 匹配 `AskUserQuestion` 时，才会额外运行同步的 `--interaction` 钩子。它们等待屏幕提交，未连接设备或无法显示时直接交回终端。
 
 升级时先退出旧桥接，使用新版桥接重新执行 `--install-claude-hooks` 并重启 Claude Code。安装器会替换旧的 Agent Desk 条目并去重，保留其他钩子和自定义状态栏。原生客户端和新版桥接配套使用。桥接离线时客户端直接退出，不尝试 TCP 连接。重新启动桥接后，下一个事件会自动接入，离线期间的事件不会补发。异步钩子在 `claude -p` 退出时可能被 CLI 取消，最后一条事件不保证送达。
 
@@ -191,7 +217,7 @@ Claude 通过 `command` 和 `args` 直接启动 `AgentDeskHook.exe`。表中所�
 | --- | --- |
 | `SessionStart` | 在线，等待输入 |
 | `UserPromptSubmit` | 分析任务 |
-| `PreToolUse` | 调用工具。`AskUserQuestion` 显示等待回答 |
+| `PreToolUse` | 调用工具。`Read`、`Grep`、`Glob` 的开始记录改从日志获取，`AskUserQuestion` 显示等待回答 |
 | `PostToolUse`、`PostCompact` | 继续分析 |
 | `PermissionRequest` | 等待用户确认 |
 | `PostToolBatch` | 本批对应的待审批调用已结束，可退出等待 |
@@ -228,13 +254,13 @@ Claude Code CLI 请求普通工具权限时，卡片随 `PermissionRequest` 切�
 
 ## 数据与范围
 
-点「详情」查看工具调用。没有小队标记时也可点角色。Claude Code 的「工具记录」按每轮 `PreToolUse` 计次，显示最近五次的工具名和经过筛选的命令或文件路径。相同的近期调用 ID 会去重，审批、结果和批次通知不会重复计数。卡片上优先显示长路径末端的文件名，详情可滚动查看完整预览。只有工具名称时不会沿用上一个工具的参数。本轮结束后记录保留到下一轮开始。
+点「详情」只查看最近一次工具调用，没有小队标记时也可点角色。Claude Code 的「工具记录」按本轮工具调用计次，最近五次各占一行，点其中一行查看该次的调用详情。相同的近期调用 ID 会去重，审批、结果和批次通知不会重复计数。列表优先显示长路径末端的文件名，详情可滚动查看完整的已筛选预览。只有工具名称时不会沿用上一个工具的参数。本轮结束后记录保留到下一轮开始。
 
-桥接通过同一个 `tool_use_id` 将 `PostToolUse` 和 `PostToolUseFailure` 对应到工具调用。成功或失败可以在主卡与记录里查看，耗时只取 [Claude Code 钩子](https://code.claude.com/docs/en/hooks#posttooluse-input)提供的 `duration_ms`。未收到匹配结果时留空，批准权限或批次结束不会算作成功。屏幕不接收工具输出正文。
+`Read`、`Grep`、`Glob` 每次少启动一个普通 `PreToolUse` 进程。主会话的日志可以在工具执行期间提供已筛选的路径，短调用可能在完成时才出现。即使没有日志，`PostToolUse` 或 `PostToolUseFailure` 也能补上对应记录。两条路径按 `tool_use_id` 去重。成功或失败可从日志的 `tool_result` 回填，匹配的完成钩子优先，耗时只取 [Claude Code 钩子](https://code.claude.com/docs/en/hooks#posttooluse-input)提供的 `duration_ms`。未收到结果时留空，批准权限或批次结束不会算作成功。屏幕不接收工具输出正文。
 
 「改动文件」列出本轮 `Edit`、`Write`、`MultiEdit` 和 `NotebookEdit` 成功写入的最近五个不同路径。重复路径移到最前，过长路径保留末尾。它只覆盖上述编辑事件，Bash 中的写操作、外部编辑器和 Git 工作区差异不在范围内。单会话时左下角有快捷入口。多会话时先选中项目，再点「详情」和「改动文件」。
 
-主面板只显示当前会话的上下文比例。快照不再附带上一条回复的输入、输出和缓存明细。本地历史统计合并流式记录后只持久化用量合计，读取旧版的分项台账时会合并为合计值。
+主面板以进度条显示当前会话的已用比例。日志模式的快照只包含最近输入量、近期峰值和趋势点，不附带回复正文、输出量或缓存明细。本地历史统计合并流式记录后只持久化用量合计，读取旧版的分项台账时会合并为合计值。
 
 在设置里打开「Token 用量」可以查看最近 7 天或 30 天的每日与累计用量，并按具体模型筛选。桥接从本地会话日志汇总输入和输出 Token，按日志中的模型 ID 和电脑本地日期归档。无法从日志确认模型的用量归入「未知模型」。默认启动器会读取 Codex 和 Claude Code 的日志。统计包含日志记录的缓存 Token，首次可回填的历史取决于本机保留的日志。
 
@@ -282,6 +308,8 @@ HTTP 服务只绑定 `127.0.0.1:47824`，拒绝带浏览器 Origin 的请求，�
 ```
 
 示例只展示第一项。实际 `sessions` 固定为三项基础记录，额外的会话在可选的 `overflow_sessions` 数组里，合计上限 30。`generated_at_ms` 是每次发布的 UTC 毫秒时间戳。`elapsed_seconds` 可以为 `null`。字符串容量按 UTF-8 字节计算，会话标识 63、项目 127、动作 255、详情 4095。
+
+Claude 使用主日志时，`context.tokens` 是最近一次请求的输入量，`context.peak` 是最近最多 12 个样本的最大值。每个点的高度按这个峰值归一到 0 至 100，`context.trend_hex` 用两位小写十六进制表示一个高度，最多 24 个字符。这样设备解析 JSON 时只需处理一个短字符串。有状态栏数据时使用上例的 `samples` 百分比格式。
 
 新增的 `context`、`workers` 和 `last_completed_ms` 都可省略。最近一次回复完成的 UTC 毫秒时间戳可让离席回顾识别两帧间完成又关闭的会话。成员工具预览上限为 160 个 UTF-8 字节。USB 帧空间不足时会裁减可选的历史行和小队成员。
 

@@ -11,9 +11,10 @@ import time
 import urllib.request
 from uuid import UUID
 
-from desk_daily import timestamp_ms
+from desk_daily import timestamp_ms, valid_token_count
 from desk_detail import tool_preview
 from desk_hook import CODEX_STALE_EVENT, limited, opaque_id, sanitize_event
+from desk_studio import ContextHistory
 
 
 MAX_RECORD = 4 * 1024 * 1024
@@ -138,6 +139,7 @@ class CodexStatus:
         self.event = "SessionStart"
         self.tools = {}
         self.last_detail = (None, "")
+        self.context = ContextHistory()
 
     def read(self, record):
         if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
@@ -151,7 +153,19 @@ class CodexStatus:
         if self.cwd is None:
             return
         name = payload.get("type")
-        if kind == "event_msg":
+        if kind == "compacted":
+            self.context.mark_compaction()
+        elif kind == "event_msg" and name == "token_count":
+            info = payload.get("info")
+            if not isinstance(info, dict):
+                return
+            window, last = info.get("model_context_window"), info.get("last_token_usage")
+            used = last.get("total_tokens") if isinstance(last, dict) else None
+            # The cumulative total counts the same input many times. Use the
+            # latest window estimate, including the estimate after compaction.
+            if valid_token_count(window) and window and valid_token_count(used):
+                self.context.sample(min(100, (used * 100 + window // 2) // window))
+        elif kind == "event_msg":
             turn_id = payload.get("turn_id")
             if name in ("task_started", "turn_started") and isinstance(turn_id, str):
                 self.turn_id = turn_id
@@ -201,6 +215,7 @@ class CodexStatus:
         event = {"hook_event_name": name, "session_id": self.thread_id, "cwd": self.cwd,
                  "turn_id": self.turn_id, "tool_name": tool}
         event = sanitize_event(event, agent="codex")
+        event["context"] = self.context.snapshot() or {"samples": []}
         if name == "Stop" and self.completed_at_ms is not None:
             event["completed_at_ms"] = self.completed_at_ms
         _, preview = self.detail(name)
@@ -320,6 +335,7 @@ class CodexFollower:
     def __init__(self, path, thread_id):
         self.tail = RolloutTail(path, thread_id)
         self.seen_turn = self.last_sent = None
+        self.last_context = None
         self.last_publish = 0.0
         self.announced = False
 
@@ -333,6 +349,7 @@ class CodexFollower:
             self.announced = True
         event, tool = status.view(stale=time.time() - self.tail.last_write > ACTIVE_STALE_AFTER)
         state = (status.turn_id, event, tool, *status.detail(event))
+        context = status.context.snapshot()
         now = time.monotonic()
         new_turn = (event != CODEX_STALE_EVENT and status.turn_id and status.turn_id != self.seen_turn
                     and (self.last_sent is not None or status.active))
@@ -341,10 +358,11 @@ class CodexFollower:
                 return
             self.seen_turn = status.turn_id
             self.last_sent = (status.turn_id, "UserPromptSubmit", "Tool", None, "")
+            self.last_context = context
             self.last_publish = now
             print("Codex status forwarded: UserPromptSubmit", flush=True)
         heartbeat = event != CODEX_STALE_EVENT and now - self.last_publish >= PUBLISH_INTERVAL
-        if state != self.last_sent or heartbeat:
+        if state != self.last_sent or context != self.last_context or heartbeat:
             # Restore ongoing work after a bridge restart without resetting the turn clock.
             hook = "PostToolUse" if state == self.last_sent and event == "UserPromptSubmit" else event
             notice = status.hook(hook, tool)
@@ -354,6 +372,7 @@ class CodexFollower:
                 if state != self.last_sent:
                     print(f"Codex status forwarded: {event}", flush=True)
                 self.last_sent = state
+                self.last_context = context
                 self.last_publish = now
                 self.seen_turn = status.turn_id
 

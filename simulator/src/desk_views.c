@@ -21,6 +21,18 @@ LV_FONT_DECLARE(agent_pixel_14)
 #define R LV_TEXT_ALIGN_RIGHT
 #define C LV_TEXT_ALIGN_CENTER
 
+typedef enum { CITY_NIGHT, CITY_MORNING, CITY_NOON, CITY_AFTERNOON } city_phase_t;
+
+/* Minutes already reflect the host's local clock, including UTC offset.
+ * Keep the moonlit scene and --:-- while waiting for the first time sync. */
+static city_phase_t city_phase(int minute)
+{
+    if (minute < 6 * 60 || minute >= 18 * 60) return CITY_NIGHT;
+    if (minute < 11 * 60) return CITY_MORNING;
+    if (minute < 14 * 60) return CITY_NOON;
+    return CITY_AFTERNOON;
+}
+
 typedef struct {
     char id[64], title[144], tool[AGENT_TOOL_NAME_CAPACITY], detail[164];
     agent_kind_t agent;
@@ -36,7 +48,9 @@ typedef struct {
     tile_t tiles[3];
     char title[AGENT_SESSION_LABEL_CAPACITY];
     agent_context_t context;
+    uint32_t log_window;
     uint8_t counts[3], pages, page, selected;
+    city_phase_t phase;
     agent_theme_id_t theme;
 } scene_t;
 
@@ -47,6 +61,7 @@ struct desk_views {
     uint64_t now, frame;
     int minute;
     char date[64], parent[64], worker[25];
+    agent_kind_t parent_agent;
     uint8_t index;
     char seats[AGENT_WORKER_LIMIT][25];
     bool hide_offline, initial;
@@ -183,7 +198,7 @@ static void duration_text(char out[48], uint64_t duration)
 
 /* Original 5 x 7 pixel numerals. Integer scale keeps the time sharp on the
  * 480 x 272 panel without allocating another large font or full-size canvas. */
-static void pixel_time(lv_layer_t *layer, int x, int y, int scale, int minute, uint32_t color)
+static void pixel_time(lv_layer_t *layer, int x, int y, int scale, int colon_gap, int minute, uint32_t color)
 {
     static const uint8_t digits[][7] = {
         {31,17,17,17,17,17,31}, {4,12,4,4,4,4,14}, {31,1,1,31,16,16,31}, {31,1,1,15,1,1,31},
@@ -194,9 +209,10 @@ static void pixel_time(lv_layer_t *layer, int x, int y, int scale, int minute, u
     time_text(text, minute);
     for (int i = 0; i < 5; ++i) {
         if (text[i] == ':') {
+            x += colon_gap;
             block(layer, x, y + scale * 2, scale, scale, color);
             block(layer, x, y + scale * 5, scale, scale, color);
-            x += 2 * scale;
+            x += 2 * scale + colon_gap;
             continue;
         }
         const uint8_t *bits = digits[text[i] == '-' ? 10 : text[i] - '0'];
@@ -285,27 +301,122 @@ static void sky(lv_layer_t *l, int h, int moon_x, int moon_y, bool dusk)
     block(l, 238, y + 10, 17, 4, dusk ? 0xAD637A : 0x5A4879);
 }
 
-static void skyline(lv_layer_t *l, int base, int scale, int shift)
+typedef struct {
+    uint32_t distant, near_wall, rim, facade, trim, sill, shadow;
+    uint32_t clock, text, running, waiting, error;
+} street_colors_t;
+
+static const street_colors_t street[] = {
+    [CITY_NIGHT]     = {0x45345D,0x25213F,0x634773,0x1A182F,0x111122,0x524562,0x141224,
+                        0xFFF3DC,0xCED4FC,MINT,GOLD,RED},
+    [CITY_MORNING]   = {0xBC8D9E,0x786A8D,0xFFDCAB,0xA98587,0x473C59,0xF8CDAA,0x302A44,
+                        0x3E345F,0x493653,0x10605D,0x88421F,0x972038},
+    [CITY_NOON]      = {0x78B8CD,0x477D9B,0xC9F0FF,0x63849F,0x203C57,0xB9DCE3,0x172D43,
+                        0x103458,0x143853,0x075749,0x79400D,0x921C32},
+    [CITY_AFTERNOON] = {0xC07B77,0x805570,0xFFCC87,0x97616A,0x452F4B,0xF2AD7D,0x301F38,
+                        0x472447,0x51243E,0x205344,0x692B0C,0x881832}
+};
+
+/* Opaque runs keep the sky independent of the background draw buffer.
+ * Reserve the upper-right 40 pixels for the return and page controls. */
+static void draw_day_sky(lv_layer_t *l, city_phase_t phase)
+{
+    static const uint32_t bands[][11] = {
+        {0x91B9DF,0xA7C3E1,0xBFCBE3,0xD6D1E0,0xE9D4D6,0xFAD8C6,0xFFDFB5,0xFFE3A1,0xFFC58E,0xF8AA89,0xDA8D8F},
+        {0x5AA6E0,0x62B4E9,0x70BFEF,0x81CBF2,0x91D5F7,0xA0DEF9,0xB6E6F9,0xC9EEFD,0xDEF6FE,0xE3FCFC,0xD4F7F3},
+        {0xD78591,0xE7928B,0xF29B86,0xFFA87F,0xFFB677,0xFFC672,0xFFCF80,0xFFD994,0xFCA66D,0xE6876C,0xD5736A}
+    };
+    if (!intersects(l, 0, 0, 480, 149)) return;
+    const uint32_t *sky_colors = bands[phase - CITY_MORNING];
+    for (int i = 0; i < 11; ++i)
+        block(l, 0, i * 13, 480, i == 10 ? 19 : 13, sky_colors[i]);
+
+    bool noon = phase == CITY_NOON, morning = phase == CITY_MORNING;
+    int sun_x = morning ? 327 : noon ? 370 : 426;
+    int sun_y = morning ? 81 : noon ? 62 : 80;
+    int scale = noon ? 2 : 3;
+    if (intersects(l, 289, 40, 191, 74)) {
+        static const uint8_t radii[] = {3,5,6,6,7,7,8,8};
+        for (int i = 0; i < 16; ++i) {
+            int radius = radii[i < 8 ? i : 15 - i] * scale;
+            block(l, sun_x - radius, sun_y + (i - 8) * scale, radius * 2, scale,
+                  i < 11 ? 0xFFFAD0 : morning ? 0xFFF0AB : 0xFFE782);
+        }
+        if (noon) {
+            for (int side = -1; side <= 1; side += 2) {
+                block(l, sun_x + side * 23 - 3, sun_y - 1, 6, 3, 0xFFFAD0);
+                block(l, sun_x + side * 16 - 1, sun_y - 17, 3, 4, 0xFFFAD0);
+                block(l, sun_x + side * 16 - 1, sun_y + 14, 3, 4, 0xFFFAD0);
+            }
+            block(l, sun_x - 1, sun_y + 21, 3, 6, 0xFFFAD0);
+        }
+    }
+
+    /* Different silhouettes: thin dawn mist, high cumulus and low sunset streaks. */
+    if (morning) {
+        block(l, 354, 73, 104, 5, 0xFFF0D6);
+        block(l, 373, 68, 54, 5, 0xFFF0D6);
+        block(l, 385, 63, 21, 5, 0xFFF0D6);
+        block(l, 396, 78, 66, 3, 0xF5C3B3);
+        block(l, 257, 87, 62, 4, 0xF5BCAB);
+        block(l, 281, 83, 26, 4, 0xF5BCAB);
+        block(l, 314, 94, 52, 4, 0xFFC795);
+    } else if (noon) {
+        block(l, 395, 74, 85, 10, 0xF6FCFF);
+        block(l, 407, 64, 61, 10, 0xF6FCFF);
+        block(l, 421, 55, 31, 9, 0xF6FCFF);
+        block(l, 429, 51, 14, 5, 0xF6FCFF);
+        block(l, 391, 81, 89, 5, 0xC0E3F6);
+        block(l, 441, 76, 39, 5, 0xC0E3F6);
+        block(l, 255, 84, 80, 7, 0xF6FCFF);
+        block(l, 268, 76, 46, 8, 0xF6FCFF);
+        block(l, 280, 71, 22, 5, 0xF6FCFF);
+        block(l, 305, 88, 45, 4, 0xC0E3F6);
+    } else {
+        block(l, 287, 71, 110, 5, 0xF19277);
+        block(l, 304, 66, 60, 5, 0xF19277);
+        block(l, 324, 62, 27, 4, 0xF19277);
+        block(l, 300, 76, 77, 3, 0xFFE199);
+        block(l, 376, 85, 43, 3, 0xF49762);
+        block(l, 436, 78, 44, 4, 0xF49762);
+        block(l, 402, 92, 67, 4, 0xED8561);
+    }
+    if (!noon) {
+        for (int i = 0; i < 3; ++i) {
+            int x = (morning ? 394 : 300) + i * 18;
+            int y = (morning ? 54 : 55) - (i == 1 ? 8 : 2 * i);
+            block(l, x, y, 4, 2, street[phase].near_wall);
+            block(l, x + 4, y + 2, 4, 2, street[phase].near_wall);
+            block(l, x + 8, y, 4, 2, street[phase].near_wall);
+        }
+    }
+}
+
+static void skyline(lv_layer_t *l, int base, int scale, int shift, city_phase_t phase)
 {
     if (!intersects(l, 0, base - 38 * scale, 480, 38 * scale)) return;
+    const street_colors_t *p = &street[phase];
+    bool night = phase == CITY_NIGHT;
     for (int z = 0; z < 2; ++z) {
         for (int i = 0, x = -14; x < 480; ++i) {
             int n = i * i * 7 + 23 * z + i * 3 + shift;
             int h = (z ? 6 + n % 13 : 10 + n % 21) * scale;
             int w = (7 + n % 10) * scale;
             int y = base - h;
-            uint32_t wall = z ? 0x25213F : 0x45345D;
+            uint32_t wall = z ? p->near_wall : p->distant;
             if (i % 3 == 1) {
                 block(l, x + 4, y - 4, w / 2, 4, wall);
                 block(l, x + 7, y - 8, 2, 5, wall);
-                block(l, x + 7, y - 10, 2, 2, 0xFBA192);
+                block(l, x + 7, y - 10, 2, 2, night ? 0xFBA192 : p->rim);
             }
             block(l, x, y, w, h, wall);
-            block(l, x + 1, y, 2, h, z ? 0x43345A : 0x634773);
+            int side = phase == CITY_AFTERNOON ? x + w - 4 : x + 1;
+            block(l, side, y, night ? 2 : 3, h, night && z ? 0x43345A : p->rim);
             for (int j = 0; j < 5; j++) {
                 int wy = y + 4 + j * 5;
                 if (wy >= base - 2 || (i + j + z) % 3 == 2) continue;
-                block(l, x + 4 + (j * 11 + n) % (w - 6), wy, 2, 2, j % 2 ? 0xF2AC86 : 0x9594D6);
+                block(l, x + 4 + (j * 11 + n) % (w - 6), wy, 2, 2,
+                      night ? (j % 2 ? 0xF2AC86 : 0x9594D6) : (j % 2 ? p->rim : p->near_wall));
             }
             x += w;
         }
@@ -318,18 +429,26 @@ static void window(desk_views_t *v, lv_layer_t *l, int index)
     int x = index * 156 + 10, top = index == 1 ? 111 : 119;
     if (!intersects(l, x - 3, top - 22, 154, 272 - top + 22)) return;
     bool on = t->enabled;
+    const street_colors_t *p = &street[v->scene.phase];
+    bool night = v->scene.phase == CITY_NIGHT;
     uint32_t light = on ? tint(t->agent, t->state) : 0x636380;
-    uint32_t wall = on ? agent_theme_mix(light, 0x1A182F, 42) : 0x262338;
-    uint32_t edge = on ? agent_theme_mix(light, 0x1A182F, 118) : 0x44435A;
-    block(l, x + 16, top - 13, 24, 16, 0x17162B);
+    uint32_t wall = on ? agent_theme_mix(light, p->facade, 42) : p->near_wall;
+    uint32_t edge = on ? agent_theme_mix(light, p->facade, 118) : agent_theme_mix(p->sill, p->trim, 88);
+    block(l, x + 16, top - 13, 24, 16, p->trim);
     block(l, x + 18, top - 11, 20, 11, wall);
     block(l, x + 19, top - 10, 18, 2, edge);
     block(l, x + 114, top - 19, 2, 20, INK);
     block(l, x + 105, top - 15, 20, 2, INK);
     block(l, x + 113, top - 21, 4, 4, on ? light : edge);
-    block(l, x, top, 148, 232 - top, 0x111122);
-    block(l, x + 2, top + 2, 144, 4, edge);
+    block(l, x, top, 148, 232 - top, p->trim);
+    block(l, x + 2, top + 2, 144, 4, night ? edge : p->sill);
     block(l, x + 4, top + 8, 140, 222 - top, wall);
+    if (!night) {
+        int lit_side = v->scene.phase == CITY_AFTERNOON ? 140 : 4;
+        block(l, x + lit_side, top + 8, 4, 223 - top, p->rim);
+        block(l, x + 4, top + 8, 140, 3, p->trim);
+        block(l, x + 16, top - 13, 24, 3, p->rim);
+    }
     block(l, x + 9, top + 12, 130, 217 - top, 0x131425);
     block(l, x + 12, top + 15, 124, 210 - top, edge);
     block(l, x + 15, top + 18, 118, 204 - top, on ? agent_theme_mix(light, 0x201D32, 78) : 0x222136);
@@ -342,7 +461,7 @@ static void window(desk_views_t *v, lv_layer_t *l, int index)
         block(l, left + (side ? -4 : 24), top + 18, 4, 204 - top, 0x201A2E);
     }
     block(l, x + 43, 217, 62, 5, 0x262034);
-    block(l, x + 9, 223, 130, 3, edge);
+    block(l, x + 9, 223, 130, 3, night ? edge : p->sill);
     block(l, x + 8, 228, 132, 3, 0x130F22);
     if (on) sprite(v, l, index, x + 42, 141);
     else {
@@ -362,27 +481,159 @@ static void window(desk_views_t *v, lv_layer_t *l, int index)
 
 static void draw_city(desk_views_t *v, lv_layer_t *l)
 {
-    sky(l, 165, 418, 53, false);
-    skyline(l, 149, 2, 13);
-    block(l, 0, 149, 480, 123, 0x141224);
-    block(l, 0, 233, 480, 2, 0x524562);
-    pixel_time(l, 17, 15, 6, v->minute, 0xFFF3DC);
-    label(l, 18, 62, 170, &agent_font_16, 0xCED4FC, L, v->date);
+    city_phase_t phase = v->scene.phase;
+    const street_colors_t *p = &street[phase];
+    if (phase == CITY_NIGHT) sky(l, 165, 418, 53, false);
+    else draw_day_sky(l, phase);
+    skyline(l, 149, 2, 13, phase);
+    block(l, 0, 149, 480, 123, p->shadow);
+    block(l, 0, 233, 480, 2, p->sill);
+    pixel_time(l, 17, 15, 6, 0, v->minute, p->clock);
+    label(l, 18, 62, 170, &agent_font_16, p->text, L, v->date);
     const uint8_t *counts = v->scene.counts;
     char info[40];
     snprintf(info, sizeof(info), "%u 执行中", counts[0]);
-    block(l, 187, 25, 6, 6, MINT);
-    label(l, 200, 15, 93, &agent_font_16, PAPER, L, info);
+    block(l, 187, 25, 6, 6, p->running);
+    label(l, 200, 15, 93, &agent_font_16, phase == CITY_NIGHT ? PAPER : p->clock, L, info);
     snprintf(info, sizeof(info), "%u 待确认", counts[1]);
-    block(l, 187, 52, 6, 6, GOLD);
-    label(l, 200, 42, 93, &agent_font_16, counts[1] ? GOLD : DIM, L, info);
+    block(l, 187, 52, 6, 6, p->waiting);
+    label(l, 200, 42, 93, &agent_font_16, counts[1] ? p->waiting : p->text, L, info);
     if (counts[2]) {
         snprintf(info, sizeof(info), "%u 出错", counts[2]);
-        block(l, 187, 79, 6, 6, RED);
-        label(l, 200, 69, 93, &agent_font_16, RED, L, info);
+        block(l, 187, 79, 6, 6, p->error);
+        label(l, 200, 69, 93, &agent_font_16, p->error, L, info);
     }
     for (int i = 0; i < 3; ++i) window(v, l, i);
     controls(v, l, "返回", true);
+}
+
+/* Settings uses the same clock glyphs and local-time palette as the full
+ * views. Coordinates are relative to the tile, not the display buffer. */
+static void setting_clock(lv_layer_t *l, int cx, int y, int minute)
+{
+    for (int side = 0; side < 2; ++side) {
+        int x = cx + (side ? 4 : -46);
+        rect(l, x, y + 5, 42, 40, 0x10252A, 4);
+        rect(l, x, y + 3, 42, 38, 0x53968F, 4);
+        rect(l, x + 2, y + 5, 38, 34, 0x194340, 3);
+        block(l, x + 2, y + 21, 38, 15, 0x21534D);
+        block(l, x + 5, y + 4, 32, 1, 0x9ADCCD);
+        block(l, x + 2, y + 21, 38, 1, 0x122F31);
+    }
+    pixel_time(l, cx - 42, y + 12, 3, 4, minute, 0xB0F7DC);
+}
+
+static void setting_street(lv_layer_t *l, int cx, int y, int minute)
+{
+    static const uint32_t skies[][3] = {
+        [CITY_NIGHT] = {0x2F3664,0x555187,0xB5798A},
+        [CITY_MORNING] = {0x95BEDD,0xF4CBC2,0xFFE4AB},
+        [CITY_NOON] = {0x5CA8E8,0x87D2F9,0xCDF5FF},
+        [CITY_AFTERNOON] = {0xCB7A91,0xFF967D,0xFFD67E}
+    };
+    city_phase_t phase = city_phase(minute);
+    const street_colors_t *p = &street[phase];
+    const uint32_t *sky = skies[phase];
+    int x = cx - 48;
+    rect(l, x, y + 2, 96, 41, sky[0], 4);
+    block(l, x, y + 15, 96, 13, sky[1]);
+    block(l, x, y + 28, 96, 11, sky[2]);
+    int sun = phase == CITY_MORNING ? 11 : 68;
+    block(l, x + sun, y + 7, 14, 10, 0xFFEFBC);
+    block(l, x + sun + 2, y + 5, 10, 14, 0xFFEFBC);
+    if (phase == CITY_NIGHT) {
+        block(l, x + sun, y + 5, 8, 8, sky[0]);
+        block(l, x + 19, y + 7, 2, 6, PAPER);
+        block(l, x + 17, y + 9, 6, 2, PAPER);
+        block(l, x + 56, y + 5, 2, 2, PAPER);
+    } else {
+        int cloud = phase == CITY_MORNING ? 59 : 14;
+        block(l, x + cloud + 6, y + 9, 10, 4, PAPER);
+        block(l, x + cloud, y + 13, 22, 3, PAPER);
+    }
+    static const uint8_t heights[] = {17, 23, 14, 31, 18, 23, 13, 20};
+    for (int i = 0; i < 8; ++i) {
+        int left = x + 12 * i, top = y + 43 - heights[i];
+        block(l, left, top, 12, heights[i], i % 2 ? p->near_wall : p->trim);
+        block(l, left, top, 12, 2, p->rim);
+        if (i == 3) block(l, left + 6, top - 7, 2, 7, p->trim);
+        for (int k = 5; k < heights[i] - 2; k += 6) {
+            block(l, left + 2, top + k, 3, 3, k == 5 || i % 3 ? GOLD : p->sill);
+            block(l, left + 7, top + k, 3, 3, (i + k) % 3 ? p->sill : CORAL);
+        }
+    }
+    block(l, x, y + 42, 96, 3, p->shadow);
+}
+
+static void setting_away(lv_layer_t *l, int cx, int y, bool review)
+{
+    if (review) {
+        block(l, cx - 18, y + 5, 36, 40, 0xA56743);
+        block(l, cx - 15, y + 8, 30, 34, 0xFFEBBE);
+        block(l, cx - 8, y + 2, 16, 8, 0xE9AD55);
+        for (int i = 0; i < 3; ++i) {
+            block(l, cx - 11, y + 15 + 9 * i, 4, 4, 0x267868);
+            block(l, cx - 3, y + 15 + 9 * i, 14, 3, 0x955643);
+        }
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        int x = cx - 13 + i * 11, top = y + (i == 1 ? 0 : 3);
+        block(l, x, top, 3, 4, 0xD3A77F);
+        block(l, x - 3, top + 4, 3, 4, 0xFFDBAF);
+        block(l, x, top + 8, 3, 4, 0xD3A77F);
+    }
+    block(l, cx - 30, y + 41, 60, 3, 0xF1B26F);
+    block(l, cx - 24, y + 44, 48, 3, 0xB56449);
+    block(l, cx + 15, y + 19, 10, 4, 0xFFCD8D);
+    block(l, cx + 24, y + 22, 4, 10, 0xE79054);
+    block(l, cx + 14, y + 31, 11, 4, 0xE79054);
+    block(l, cx - 21, y + 17, 38, 17, 0xFFBF79);
+    block(l, cx - 18, y + 34, 32, 4, 0xF79858);
+    block(l, cx - 15, y + 38, 26, 3, 0xCA6C46);
+    block(l, cx - 21, y + 17, 38, 4, 0xFFE3B2);
+    block(l, cx - 17, y + 17, 30, 2, 0x8B4837);
+    block(l, cx - 17, y + 24, 4, 8, 0xFFF0CC);
+    block(l, cx + 11, y + 21, 6, 13, 0xF79858);
+    block(l, cx - 8, y + 25, 4, 4, 0xB35640);
+    block(l, cx, y + 25, 4, 4, 0xB35640);
+    block(l, cx - 6, y + 28, 8, 3, 0xB35640);
+    block(l, cx - 4, y + 31, 4, 2, 0xB35640);
+}
+
+void desk_draw_setting(lv_layer_t *l, const lv_area_t *a, desk_setting_t item, int minute, bool review)
+{
+    int cx = a->x1 + lv_area_get_width(a) / 2, top = a->y1 + 8;
+    if (item < SETTING_THEME) {
+        if (!intersects(l, cx - 48, top, 96, 48)) return;
+        if (item == SETTING_CLOCK) setting_clock(l, cx, top, minute);
+        else if (item == SETTING_STREET) setting_street(l, cx, top, minute);
+        else setting_away(l, cx, top, review);
+        return;
+    }
+
+    int x = a->x1 + 12, y = a->y1 + lv_area_get_height(a) / 2 - 10;
+    if (!intersects(l, x, y, lv_area_get_width(a) - 12, 21)) return;
+    if (item == SETTING_THEME) {
+        static const uint32_t swatches[] = {BLUE, CORAL, GOLD, MINT};
+        for (int i = 0; i < 4; ++i)
+            block(l, x + (i % 2) * 11, y + (i / 2) * 11, 9, 9, swatches[i]);
+    } else if (item == SETTING_USAGE) {
+        block(l, x, y + 12, 5, 8, 0x839AE5);
+        block(l, x + 7, y + 5, 5, 15, 0xB5A2FB);
+        block(l, x + 14, y, 5, 20, 0xDEB7FF);
+    } else {
+        /* Pixel radar sweep with two concentric arcs. */
+        block(l, x, y + 16, 5, 5, MINT);
+        block(l, x, y + 9, 6, 3, MINT);
+        block(l, x + 6, y + 12, 3, 3, MINT);
+        block(l, x + 9, y + 15, 3, 6, MINT);
+        block(l, x, y + 1, 8, 3, 0x5EC1AD);
+        for (int i = 0; i < 3; ++i)
+            block(l, x + 8 + 3 * i, y + 4 + 3 * i, 4, 4, 0x5EC1AD);
+        block(l, x + 17, y + 14, 3, 7, 0x5EC1AD);
+    }
+    label(l, a->x2 - 17, y + 4, 10, &agent_pixel_14, DIM, C, ">");
 }
 
 static void draw_team(desk_views_t *v, lv_layer_t *l)
@@ -448,41 +699,124 @@ static void draw_team(desk_views_t *v, lv_layer_t *l)
     fitted(v, l, 24, 233, 431, PAPER, L, slot->detail[0] ? slot->detail : "暂无工具调用");
 }
 
+desk_usage_t desk_context_usage(const agent_context_t *c, uint32_t log_window)
+{
+    desk_usage_t result = {.text = "--"};
+    if (!c->count) return result;
+    if (!c->tokens) {
+        result.percent = c->samples[c->count - 1];
+        snprintf(result.text, sizeof(result.text), "%u%%", result.percent);
+    } else {
+        /* The history samples in this format are heights relative to the
+         * recent peak. Never use them as a window percentage. */
+        unsigned limit = log_window == DESK_LOG_WINDOW_SMALL ? DESK_LOG_WINDOW_SMALL : DESK_LOG_WINDOW_DEFAULT;
+        if (c->tokens > limit) {
+            result.percent = 100;
+            strcpy(result.text, ">100%");
+        } else {
+            unsigned rounded = (c->tokens * 100U + limit / 2U) / limit;
+            result.percent = (uint8_t)LV_MAX(1U, rounded);
+            if (c->tokens < limit / 100U) strcpy(result.text, "<1%");
+            else snprintf(result.text, sizeof(result.text), "%u%%", rounded);
+        }
+    }
+    return result;
+}
+
+/* Draw the track and its partially filled last cell in one pass, using
+ * the existing layer rather than keeping a widget for every segment. */
+void desk_draw_meter(lv_layer_t *layer, int x, int y, bool compact, unsigned percent,
+                     uint32_t color, uint32_t track)
+{
+    int cells = compact ? 10 : 24;
+    int width = compact ? 4 : 14, height = compact ? 12 : 15, gap = compact ? 2 : 4;
+    int capacity = cells * width;
+    int pixels = ((int)percent * capacity + 50) / 100;
+    if (percent && percent < 100) pixels = LV_CLAMP(1, pixels, capacity - 1);
+    for (int i = 0; i < cells; ++i, x += width + gap) {
+        int filled = LV_CLAMP(0, pixels - i * width, width);
+        if (filled) block(layer, x, y, filled, height, color);
+        if (filled < width) block(layer, x + filled, y, width - filled, height, track);
+    }
+}
+
+enum { WINDOW_X = 249, WINDOW_Y = 208, WINDOW_W = 99, WINDOW_H = 40, WINDOW_GAP = 8 };
+
+static uint32_t log_window_at(lv_point_t p)
+{
+    if (p.y < WINDOW_Y || p.y >= WINDOW_Y + WINDOW_H) return 0;
+    int x = p.x - WINDOW_X;
+    if (x >= 0 && x < WINDOW_W) return DESK_LOG_WINDOW_SMALL;
+    x -= WINDOW_W + WINDOW_GAP;
+    return x >= 0 && x < WINDOW_W ? DESK_LOG_WINDOW_DEFAULT : 0;
+}
+
 static void draw_context(desk_views_t *v, lv_layer_t *l)
 {
     const scene_t *s = &v->scene;
-    const agent_theme_t *p = agent_theme_palette(s->theme, AGENT_CLAUDE);
+    const agent_theme_t *p = agent_theme_palette(s->theme, v->parent_agent);
+    uint32_t accent = v->parent_agent == AGENT_CODEX ? BLUE : CORAL;
     block(l, 0, 0, 480, 272, p->background);
-    block(l, 16, 16, 5, 16, CORAL);
+    block(l, 16, 16, 5, 16, accent);
     box_text(l, 30, 8, 96, 32, &agent_font_16, PAPER, L, "上下文");
     project_label(v, l, 111, 15, 266, DIM, R, s->title);
     controls(v, l, "返回", false);
     const agent_context_t *c = &s->context;
-    unsigned value = c->count ? c->samples[c->count - 1] : 0;
-    uint32_t color = value >= 90 ? RED : value >= 75 ? GOLD : CORAL;
+    desk_usage_t reading = desk_context_usage(c, s->log_window);
+    unsigned value = reading.percent;
+    uint32_t color = value >= 90 ? RED : value >= 75 ? GOLD : accent;
     char text[64];
     rect(l, 13, 51, 454, 83, p->panel, 9);
-    label(l, 26, 66, 219, &agent_font_16, PAPER, L, c->compacting ? "正在压缩上下文" : "当前会话已用");
-    if (c->count) snprintf(text, sizeof(text), "%u%%", value);
-    else strcpy(text, "--");
-    label(l, 257, 56, 197, &agent_font_24, color, R, text);
-    for (int i = 0; i < 24; ++i) {
-        int x = 26 + i * 18;
-        block(l, x, 102, 14, 15, p->edge);
-        int w = ((int)value * 24 - i * 100) * 14 / 100;
-        block(l, x, 102, LV_MIN(14, w), 15, color);
+    label(l, 26, 66, 180, &agent_font_16, PAPER, L,
+          c->compacting ? "正在压缩上下文" : !c->count ? "等待上下文采样" :
+          c->tokens || v->parent_agent == AGENT_CODEX ? "当前会话估算已用" : "当前会话已用");
+    if (c->tokens) {
+        char used[27];
+        agent_format_compact_tokens(used, c->tokens, "km");
+        snprintf(text, sizeof(text), "%s / %s", used, s->log_window == DESK_LOG_WINDOW_SMALL ? "200k" : "1m");
+        label(l, 198, 66, 152, &agent_font_16, DIM, R, text);
+    }
+    label(l, 355, 56, 99, &agent_font_24, color, R, reading.text);
+    desk_draw_meter(l, 26, 102, false, value, color, p->edge);
+    if (!c->count && !c->compacting) {
+        rect(l, 13, 143, 454, 117, p->panel, 9);
+        bool codex = v->parent_agent == AGENT_CODEX;
+        label(l, 26, 161, 428, &agent_font_16, accent, L, codex ? "Codex" : "Claude Code");
+        label(l, 26, 191, 428, &agent_font_16, PAPER, L,
+              codex ? "等待会话上报用量和上下文窗口大小" : "等待 Claude Code 回复后更新");
+        label(l, 26, 221, 428, &agent_font_16, DIM, L,
+              codex ? "请确认电脑上的桥接已更新" : "默认估算，接入状态栏后显示上报值");
+        return;
     }
     rect(l, 13, 143, 216, 117, p->panel, 9);
     label(l, 26, 151, 188, &agent_font_16, PAPER, L, "最近变化");
+    if (c->tokens) {
+        char peak[27];
+        agent_format_compact_tokens(peak, c->peak, "km");
+        snprintf(text, sizeof(text), "峰值 %s", peak);
+        label(l, 97, 151, 119, &agent_font_16, DIM, R, text);
+    }
     block(l, 26, 242, 190, 1, p->edge);
     block(l, 26, 213, 190, 1, p->edge);
     for (int i = 0; i < c->count; ++i) {
         int x = 27 + (AGENT_CONTEXT_SAMPLES - c->count + i) * 16;
         int height = 2 + c->samples[i] * 55 / 100;
         block(l, x, 242 - height, 12, height, i == c->count - 1 ? color :
-              agent_theme_mix(CORAL, p->panel, i && c->samples[i] < c->samples[i-1] ? 210 : 108));
+              agent_theme_mix(accent, p->panel, i && c->samples[i] < c->samples[i-1] ? 210 : 108));
     }
     rect(l, 238, 143, 229, 117, p->panel, 9);
+    if (c->tokens) {
+        snprintf(text, sizeof(text), "输入 %u（含缓存）", (unsigned)c->tokens);
+        label(l, 251, 151, 206, &agent_font_16, PAPER, L, text);
+        label(l, 251, 178, 206, &agent_font_16, DIM, L, "估算窗口");
+        for (int i = 0; i < 2; ++i) {
+            bool selected = (s->log_window == DESK_LOG_WINDOW_SMALL) == (i == 0);
+            int x = WINDOW_X + i * (WINDOW_W + WINDOW_GAP);
+            caption(l, x, WINDOW_Y, WINDOW_W, WINDOW_H, selected ? accent : p->edge, 6,
+                    &agent_font_16, selected ? INK : PAPER, i ? "1m" : "200k");
+        }
+        return;
+    }
     label(l, 252, 151, 199, &agent_font_16, PAPER, L, "上次压缩");
     if (c->has_before) {
         snprintf(text, sizeof(text), "%u%%", c->before);
@@ -609,7 +943,7 @@ static void draw_away(desk_views_t *v, lv_layer_t *l)
     lake(l, 142);
     block(l, 20, 20, 7, 7, MINT);
     box_text(l, 36, 11, 80, 25, &agent_font_16, PAPER, L, "离席中");
-    pixel_time(l, 19, 43, 6, v->minute, 0xFFF1DA);
+    pixel_time(l, 19, 43, 6, 0, v->minute, 0xFFF1DA);
     duration_text(elapsed, v->review.duration);
     snprintf(text, sizeof(text), "已离开 %s", elapsed);
     box_text(l, 20, 98, 184, 24, &agent_font_16, 0xCEC9EA, L, text);
@@ -771,14 +1105,16 @@ static void paginate(desk_views_t *v, int count, int per_page)
     v->next.page = v->index;
 }
 
-static void project(desk_views_t *v, tile_t *tile, const char *name)
+static void session_title(desk_views_t *v, tile_t *tile, const char *name)
 {
     const agent_model_t *model = v->host.model;
     if (!name[0]) name = agent_provider_name(tile->agent);
     for (size_t i = 0; i < agent_model_session_count(model); ++i) {
         const agent_session_t *s = &model->sessions[i];
         size_t len = strlen(tile->id);
-        if (s->agent == tile->agent && len >= 4 && strcmp(s->session_id, tile->id) && !strcmp(s->project, name)) {
+        if (s->agent == tile->agent && len >= 4 && s->session_id[0] && strncmp(s->session_id, "offline-", 8) &&
+            (!v->hide_offline || s->connected) && strcmp(s->session_id, tile->id) &&
+            !strcmp(agent_session_label(s), name)) {
             snprintf(tile->title, sizeof(tile->title), "%s · %s", name, tile->id + len - 4);
             return;
         }
@@ -788,6 +1124,9 @@ static void project(desk_views_t *v, tile_t *tile, const char *name)
 
 static void city_scene(desk_views_t *v)
 {
+    /* Included in scene comparison: crossing a boundary repaints the whole
+     * street once. Regular minute changes only invalidate the clock. */
+    v->next.phase = city_phase(v->minute);
     const agent_model_t *model = v->host.model;
     uint8_t order[AGENT_SESSION_LIMIT];
     int n = 0;
@@ -813,7 +1152,7 @@ static void city_scene(desk_views_t *v)
         t->skin = v->next.theme;
         t->enabled = s->connected;
         strcpy(t->id, s->session_id);
-        project(v, t, s->project);
+        session_title(v, t, agent_session_label(s));
     }
 }
 
@@ -906,7 +1245,7 @@ static void review_scene(desk_views_t *v, uint32_t counters[3])
         t->agent = row->agent;
         t->minute = row->minute;
         strcpy(t->id, row->id);
-        project(v, t, row->project);
+        session_title(v, t, row->project);
         strcpy(t->detail, row->line);
         if (row->expires > v->now) counters[i] = (uint32_t)((row->expires - v->now + 999) / 1000);
     }
@@ -930,16 +1269,18 @@ void desk_views_update(desk_views_t *v, uint64_t now, int minute, const char *da
     v->next.theme = theme;
     uint32_t counters[3] = {0};
     if (v->page == DESK_TEAM || v->page == DESK_CONTEXT) {
-        size_t idx = position(v->host.model, v->parent, AGENT_CLAUDE);
+        size_t idx = position(v->host.model, v->parent, v->parent_agent);
         const agent_session_t *s = idx < AGENT_SESSION_LIMIT ? &v->host.model->sessions[idx] : NULL;
-        if (!s || !s->connected || (v->page == DESK_TEAM && !s->worker_count) ||
-            (v->page == DESK_CONTEXT && !s->context.count && !s->context.compacting)) {
+        if (!s || !s->connected || (v->page == DESK_TEAM && !s->worker_count)) {
             close_view(v, idx);
             return;
         }
-        strcpy(v->next.title, s->project);
+        strcpy(v->next.title, agent_session_label(s));
         if (v->page == DESK_TEAM) team_scene(v, s, counters);
-        else v->next.context = s->context;
+        else {
+            v->next.context = s->context;
+            if (s->context.tokens) v->next.log_window = *v->host.log_window;
+        }
     } else if (v->page == DESK_CITY) city_scene(v);
     else review_scene(v, counters);
 
@@ -1034,6 +1375,14 @@ static void input(lv_event_t *event)
         return;
     }
     if (v->pressed_revision != v->revision) return;
+    if (v->page == DESK_CONTEXT && v->scene.context.tokens) {
+        uint32_t choice = log_window_at(p);
+        if (choice && choice == log_window_at(v->press)) {
+            *v->host.log_window = choice;
+            refresh(v);
+        }
+        return;
+    }
     int slot = -1;
     if (v->page == DESK_TEAM && p.y >= 49 && p.y < 199 && p.x >= 10) {
         slot = (p.x - 10) / 155;
@@ -1102,8 +1451,11 @@ void desk_views_open(desk_views_t *v, desk_page_t page, uint64_t now, int minute
     v->worker[0] = '\0';
     if (page == DESK_TEAM) memset(v->seats, 0, sizeof(v->seats));
     if (page == DESK_AWAY) desk_review_begin(&v->review, v->host.model, now, minute);
-    if (page == DESK_TEAM || page == DESK_CONTEXT)
-        strcpy(v->parent, v->host.model->sessions[v->host.model->selected].session_id);
+    if (page == DESK_TEAM || page == DESK_CONTEXT) {
+        const agent_session_t *s = &v->host.model->sessions[v->host.model->selected];
+        strcpy(v->parent, s->session_id);
+        v->parent_agent = s->agent;
+    }
     lv_obj_remove_flag(v->surface, LV_OBJ_FLAG_HIDDEN);
 }
 

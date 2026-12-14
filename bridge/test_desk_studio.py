@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,6 +82,17 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn("workers", self.row())
         self.send("SubagentStart", agent_id="late")
         self.assertFalse(self.row()["connected"])
+
+    def test_post_only_worker_does_not_reuse_a_previous_tools_path(self):
+        self.send("UserPromptSubmit", prompt_id="p")
+        self.send("SubagentStart", agent_id="child", agent_type="Explore")
+        self.send("PostToolUse", agent_id="child", tool_use_id="one", tool_name="Read",
+                  tool_input={"file_path": "file.txt"})
+        self.assertEqual(self.row()["workers"][0]["preview"], "file.txt")
+        self.send("PostToolUse", agent_id="child", tool_use_id="two", tool_name="Glob",
+                  tool_input={"pattern": "PRIVATE"})
+        member = self.row()["workers"][0]
+        self.assertEqual((member["tool"], member["preview"]), ("Glob", ""))
 
     def test_background_return_survives_auto_prompt_and_preserves_completion_stamp(self):
         self.send("UserPromptSubmit", prompt_id="p")
@@ -182,6 +194,57 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(daily.tokens[key][1], (100,))
             daily.add_token_usage(key, now, (10, 20, 30, 50), "claude", now)
             self.assertEqual(daily.tokens[key][1], (110,))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js needed for custom status lines")
+    def test_custom_node_statusline_silent_forward_and_offline(self):
+        self.send("UserPromptSubmit", sid="测试-main")
+        server = DeskServer(("127.0.0.1", 0), self.store)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        script = """
+          const send = require('./agent-desk-context.cjs')
+          const data = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+          send(data, Number(process.argv[1])).then(ok => {
+            if (ok !== (process.argv[2] === 'yes')) process.exitCode = 1
+          })
+          process.stdout.write('custom status')
+        """
+
+        def run(value, expected, esm=False):
+            data = {"session_id": "测试-main", "context_window": {"used_percentage": value},
+                    "cwd": "PRIVATE", "transcript_path": "PRIVATE"}
+            command = ["node", "-e", script]
+            if esm:
+                command = ["node", "--input-type=module", "-e", """
+                    import send from './agent-desk-context.cjs'
+                    import { readFileSync } from 'node:fs'
+                    const data = JSON.parse(readFileSync(0, 'utf8'))
+                    process.stdout.write('custom status')
+                    if (await send(data, Number(process.argv[1])) !== (process.argv[2] === 'yes'))
+                      process.exitCode = 1
+                """]
+            result = subprocess.run([*command, str(server.server_port), "yes" if expected else "no"],
+                                    cwd=Path(__file__).parent, input=json.dumps(data).encode(), timeout=5,
+                                    capture_output=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"custom status", b""))
+
+        try:
+            with patch.object(self.store, "observe_context", wraps=self.store.observe_context) as observe:
+                for value in (0, 44.5, 100):
+                    run(value, True)
+                    observe.assert_called_with({"session_id": "claude-" + opaque_id("测试-main"),
+                                                "used_percentage": int(value + .5)})
+                for value in (None, "99", True, -1, 101):
+                    run(value, False)
+                run(67, True, esm=True)
+                self.assertEqual(observe.call_count, 4)
+            self.assertEqual(self.row()["context"]["samples"], [0, 45, 100, 67])
+        finally:
+            server.shutdown()
+            server.server_close()
+            t.join()
+        run(70, False)
+        run(70, False, esm=True)
 
     def test_context_helper_process_and_endpoint(self):
         self.send("UserPromptSubmit")
