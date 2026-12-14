@@ -6,7 +6,9 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 ![Agent Desk 桌面模拟器预览](simulator/docs/preview.png)
 
-**Windows 图形刷写工具**　[下载单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/AgentDeskFlasher.exe) 或 [下载含固件和桥接的整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/agent-desk-jc4827w543c-windows-x64.zip)。完整解压整合包后双击 `AgentDeskFlasher.exe`。内置 Agent Desk v0.3.0，后续可用「选择固件」直接打开新版 BIN 或发行 ZIP。支持多文件自定义地址、保存方案、备份和恢复。[操作截图与说明](docs/flasher-windows.md)
+**Windows 图形刷写工具**　[下载单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/AgentDeskFlasher.exe) 或 [下载含固件和桥接的整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.1/agent-desk-jc4827w543c-windows-x64.zip)。完整解压整合包后双击 `AgentDeskFlasher.exe`。内置 Agent Desk v0.3.0，后续可用「选择固件」直接打开新版 BIN 或发行 ZIP。支持多文件自定义地址、保存方案、备份和恢复。[操作截图与说明](docs/flasher-windows.md)
+
+**已有屏幕只更新桥接**　[下载 Windows x64 桥接 v0.4.1](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.1/agent-desk-bridge-windows-x64.zip)。修复部分 Claude 工具执行时「仅在线」显示「暂无在线会话」的问题。关闭旧桥接，完整替换原目录里的 `agent-desk-bridge` 文件夹后启动。无需重刷固件。[复现截图和排查](docs/claude-code-live.md#工具执行时的会话连接)
 
 **换电脑后从 Git 源码运行**　屏幕已运行所需版本时，按[源码桥接步骤](docs/claude-code-live.md#从源码运行桥接)配置新电脑即可。需要更新屏幕时，按[编译和刷写说明](docs/claude-code-live.md#构建设备固件)生成 Agent Desk 镜像。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。
 

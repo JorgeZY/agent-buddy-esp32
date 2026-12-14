@@ -19,7 +19,7 @@ from desk_bridge import (CARD_COUNT, MAX_SESSIONS, USB_CHUNK_BYTES, USB_LINE_BYT
                          install_user_hooks, settings, user_hooks_configured, write_atomic, write_codex_hooks, usb_json)
 from desk_daily import MAX_TOKEN_COUNT
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
-from desk_hook import sanitize_event
+from desk_hook import interaction_request, sanitize_event
 from desk_interaction import interaction_mac
 
 
@@ -74,6 +74,93 @@ class DeskStateTests(unittest.TestCase):
         self.assertEqual((record["action"], record["detail"]), ("实时状态未知", ""))
         self.clock.value += 125
         self.assertEqual(self.record()["elapsed_seconds"], 120)
+
+    def test_silent_tool_keeps_timing_without_permanently_pinning_a_lost_session(self):
+        self.event("UserPromptSubmit")
+        self.event("PreToolUse", tool_name="Bash", tool_use_id="long", tool_input={"command": "build"})
+        self.clock.value += 121
+        self.assertEqual((self.record()["state"], self.record()["elapsed_seconds"]), ("working", 121))
+        self.clock.value += 240
+        self.assertEqual(self.record()["elapsed_seconds"], 361)
+        self.clock.value += 600
+        self.assertEqual((self.record()["connected"], self.record()["elapsed_seconds"]), (False, 900))
+        self.assertEqual(self.store.diagnostics()["events"][-1]["reason"], "event_timeout")
+
+    def test_tool_timeout_configuration_never_shortens_normal_freshness(self):
+        for grace, limit in ((0, 120), (30, 120), (180, 180)):
+            with self.subTest(grace=grace):
+                self.store = DeskStore(120, self.clock, tool_timeout=grace)
+                self.event("UserPromptSubmit")
+                self.event("PreToolUse", tool_name="Bash", tool_use_id="one")
+                self.clock.value += limit
+                self.assertTrue(self.record()["connected"])
+                self.clock.value += 1
+                self.assertFalse(self.record()["connected"])
+                self.assertEqual(self.record()["elapsed_seconds"], limit)
+
+    def test_tool_grace_does_not_outlive_completion_or_wait_for_approval(self):
+        for name in ("PostToolUse", "PostToolUseFailure", "PostToolBatch", "Stop", "StopFailure",
+                     "PermissionRequest", "SessionEnd"):
+            with self.subTest(name=name):
+                self.event("UserPromptSubmit")
+                call = {"tool_name": "Bash", "tool_use_id": name, "tool_input": {"command": "build"}}
+                self.event("PreToolUse", **call)
+                self.clock.value += 220
+                self.event(name, **({"tool_calls": [call]} if name == "PostToolBatch" else call))
+                self.assertEqual(self.record()["elapsed_seconds"], 220)
+                if name == "SessionEnd":
+                    self.assertFalse(self.record()["connected"])
+                self.clock.value += 121
+                self.assertFalse(self.record()["connected"])
+        self.event("UserPromptSubmit")
+        self.event("PreToolUse", tool_name="AskUserQuestion", tool_use_id="q")
+        self.clock.value += 121
+        self.assertFalse(self.record()["connected"])
+
+    def test_grace_is_per_call_and_does_not_extend_codex_or_another_session(self):
+        self.event("UserPromptSubmit")
+        self.event("PreToolUse", tool_name="Agent", tool_use_id="slow")
+        self.event("PreToolUse", "other", agent="codex", tool_name="Bash")
+        self.event("UserPromptSubmit", "third")
+        for n in range(8):
+            call = {"tool_name": "Read", "tool_use_id": str(n)}
+            self.event("PreToolUse", **call)
+            self.event("PostToolUse", **call)
+        self.clock.value += 150
+        self.assertEqual([s["connected"] for s in self.store.snapshot()["sessions"]], [False, True, False])
+        self.event("PostToolUse", tool_name="Agent", tool_use_id="slow")
+        self.assertEqual(self.record()["elapsed_seconds"], 150)
+        self.clock.value += 121
+        self.assertFalse(self.record()["connected"])
+
+    def test_previous_prompt_end_cannot_disconnect_current_tool(self):
+        self.event("UserPromptSubmit", prompt_id="old")
+        self.event("UserPromptSubmit", prompt_id="current")
+        self.event("PreToolUse", prompt_id="current", tool_name="Bash", tool_use_id="one")
+        for name in ("Stop", "StopFailure", "SessionEnd"):
+            self.event(name, prompt_id="old")
+            self.assertEqual(self.record()["state"], "working")
+        self.assertEqual(self.store.diagnostics()["events"][-1]["reason"], "old_turn_ignored")
+        self.event("SessionEnd", prompt_id="current")
+        self.assertFalse(self.record()["connected"])
+        self.assertEqual(self.store.diagnostics()["events"][-1]["reason"], "session_end")
+
+    def test_unrenderable_command_uses_only_tool_name_and_cannot_be_approved(self):
+        data = {"tool_name": "Bash", "tool_input": {"command": "cat PRIVATE\ufffd.txt"}}
+        self.event("UserPromptSubmit")
+        self.event("PreToolUse", tool_use_id="replacement", **data)
+        row = self.record()
+        self.assertEqual((row["state"], row["detail"]), ("working", "Tool: Bash"))
+        self.assertNotIn("\ufffd", usb_json(self.store.snapshot()).decode())
+        self.assertNotIn("PRIVATE", json.dumps(self.store.diagnostics()))
+        self.assertEqual(self.store.diagnostics()["events"][-1]["reason"], "preview_omitted")
+        self.assertRaises(ValueError, interaction_request, {**data, "session_id": "test",
+                          "hook_event_name": "PermissionRequest", "cwd": "E:/example"})
+        self.store.handle({"agent": "claude", "session_id": row["session_id"], "tool_name": "Read",
+                           "hook_event_name": "PreToolUse", "project": "demo\ufffd", "tool_preview": "\ufffd"})
+        self.assertEqual(self.record()["project"], "demo")
+        self.assertEqual(self.record()["detail"], "Tool: Read")
+        self.assertTrue(self.record()["connected"])
 
     def test_identity_slots_and_overflow_details(self):
         self.event("SessionStart", "same", "claude")
@@ -501,6 +588,21 @@ class DeskHTTPTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown(); self.server.server_close(); self.thread.join()
 
+    def test_diagnostics_is_bounded_and_contains_no_user_fields(self):
+        event = {"session_id": "PRIVATE", "cwd": "E:/PRIVATE", "tool_name": "Bash",
+                 "tool_input": {"command": "echo PRIVATE"}}
+        for i in range(30):
+            for name in ("PreToolUse", "SessionEnd"):
+                self.store.handle(sanitize_event({**event, "hook_event_name": name}))
+        with self.opener.open(self.url + "/diagnostics", timeout=2) as response:
+            summary = json.load(response)
+        self.assertIsNone(summary["usb"])
+        self.assertEqual(summary["online"], 0)
+        self.assertEqual(len(summary["events"]), 24)
+        self.assertNotIn("PRIVATE", json.dumps(summary))
+        self.assertNotIn("session_id", json.dumps(summary))
+        self.assertNotIn("events", self.store.snapshot())
+
     def test_real_hook_process_to_snapshot(self):
         payload = {"hook_event_name": "PermissionRequest", "session_id": "integration-session",
                    "cwd": "E:/example/project", "tool_name": "Bash",
@@ -709,6 +811,58 @@ class DeskUSBTests(unittest.TestCase):
         device.link.read_all.return_value = status
         device.link.write.side_effect = len
         return device
+
+    def test_boot_reports_are_not_counted_as_dropped_connections(self):
+        device = self.device(b"DESK/1 PSRAM=1 LIVE=0 FILTER=online INTERACTION=1\n")
+        snapshot = DeskStore().snapshot()
+        with patch("desk_bridge.time.monotonic", return_value=10) as clock, patch("desk_bridge.time.sleep"):
+            device.publish(snapshot)
+            clock.return_value = 11
+            device.publish(snapshot)
+            self.assertEqual(device.diagnostics()["recoveries"], 0)
+            self.assertEqual(device.diagnostics()["filter"], "online")
+            self.assertFalse(device.interaction_ready())
+            clock.return_value = 14
+            device.publish(snapshot)
+            self.assertEqual(device.diagnostics()["recoveries"], 1)
+            device.link.read_all.return_value = b"DESK/1 PSRAM=1 INTERACTION=1\n"
+            device.publish(snapshot)
+            self.assertFalse(device.interaction_ready())
+            device.close()
+            self.assertFalse(device.recovering)
+
+    def test_stale_panel_gets_small_frame_without_approvals_then_full_updates_resume(self):
+        store = DeskStore()
+        store.handle(sanitize_event({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read",
+                                     "tool_input": {"file_path": "long-name"*120}}))
+        header = b"DESK/1 PSRAM=1 LIVE=%d INTERACTION=1 CAPACITY=30 MODEL_TOKEN_HISTORY=1\n"
+        device = self.device(header % 1)
+        def publish(live, tick):
+            device.link.write.reset_mock()
+            device.link.read_all.return_value = header % live
+            with patch("desk_bridge.time.sleep"):
+                device.publish(store.snapshot(tick))
+            raw = b"".join(call.args[0] for call in device.link.write.call_args_list)
+            return json.loads(raw.split(b"\n")[0])
+        normal = publish(1, 100)
+        self.assertIn("long-name", normal["sessions"][1]["detail"])
+        self.assertTrue(device.interaction_ready())
+        small = publish(0, 101)
+        self.assertNotIn("interactions", small)
+        self.assertFalse(device.interaction_ready())
+        self.assertNotIn("token_history", small)
+        self.assertLess(len(usb_json(small)), len(usb_json(normal)))
+        self.assertEqual(small["sessions"][1]["detail"], "Tool: Read")
+        for a, b in zip(normal["sessions"], small["sessions"]):
+            for field in ("agent", "session_id", "state", "connected"):
+                self.assertEqual(a[field], b[field])
+        publish(0, 102)
+        self.assertEqual(device.diagnostics()["recoveries"], 1)
+        self.assertTrue(device.diagnostics()["recovering"])
+        recovered = publish(1, 103)
+        self.assertFalse(device.diagnostics()["recovering"])
+        self.assertEqual(recovered["sessions"], normal["sessions"])
+        self.assertTrue(device.interaction_ready())
 
     def test_large_snapshot_fits_and_keeps_full_detail_on_capable_device(self):
         store = DeskStore()

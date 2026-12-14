@@ -127,6 +127,14 @@ class ClaudeCompletions:
         self.turns = deque(maxlen=64)
         self.calls = deque(maxlen=256)
 
+    def superseded(self, event):
+        """Only reject an end notice we can tie to a known, older prompt."""
+        sid, turn = event.get("session_id"), opaque_field(event, "turn_id")
+        if not turn or (sid, turn) not in self.turns:
+            return False
+        latest = next((pid for session, pid in reversed(self.prompts) if session == sid), None)
+        return latest is not None and latest != turn
+
     def finished(self, payload):
         name = payload.get("hook_event_name")
         turn = opaque_field(payload, "turn_id")
@@ -285,6 +293,8 @@ class DeskInteractions:
         sid, turn = event.get("session_id"), opaque_field(event, "turn_id")
         tool_use, tool_input = opaque_field(event, "tool_use_id"), opaque_field(event, "tool_input_id")
         with self.changed:
+            if name in ("SessionEnd", "Stop", "StopFailure") and self.completed.superseded(event):
+                return
             self.completed.observe(event)
             if name == "PreToolUse":
                 return

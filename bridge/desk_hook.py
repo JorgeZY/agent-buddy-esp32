@@ -56,7 +56,8 @@ def tool_input_id(tool, arguments, cwd=""):
 def limited(text, maximum):
     if not isinstance(text, str):
         return ""
-    return "".join(c for c in text if c >= " " and c != "\x7f").encode("utf-8")[:maximum].decode("utf-8", "ignore")
+    label = "".join(c for c in text if c >= " " and c not in "\x7f\ufffd")
+    return label.encode("utf-8", "ignore")[:maximum].decode("utf-8", "ignore")
 
 
 def sanitize_event(event, agent="claude", *, native_codex=False):
@@ -120,6 +121,9 @@ def sanitize_event(event, agent="claude", *, native_codex=False):
         preview = tool_preview(tool, arguments)
         if preview:
             payload["tool_preview"] = preview
+        elif any(isinstance(arguments.get(key), str) and "\ufffd" in arguments[key]
+                 for key in ("command", "cmd", "file_path", "notebook_path", "path", "glob")):
+            payload["preview_omitted"] = True
     return payload
 
 

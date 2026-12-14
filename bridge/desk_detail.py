@@ -30,6 +30,10 @@ def display_preview(text):
     if not isinstance(text, str):
         return ""
     text = text[:_INPUT_CHARS].replace("\r\n", "\n").replace("\r", "\n")
+    # The deployed panel treats U+FFFD as a decoding failure, which rejects
+    # the whole frame. Drop just this preview. Never rewrite an approval.
+    if "\ufffd" in text:
+        return ""
     text = "\n".join(_CONTROL.sub("", line.replace("\t", "    ")) for line in text.split("\n"))
     text = _PRIVATE_KEY.sub(_HIDDEN, text)
     text = _URL_PASSWORD.sub(r"\1" + _HIDDEN + r"\2", text)

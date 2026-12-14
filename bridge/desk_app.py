@@ -4,12 +4,6 @@ import os
 import sys
 from pathlib import Path
 
-from serial.tools import list_ports
-
-import desk_bridge
-import desk_hook
-
-
 DEFAULT_PORT = 47824
 ESPRESSIF_USB_SERIAL_JTAG = (0x303A, 0x1001)
 
@@ -20,6 +14,8 @@ def snapshot_path():
 
 
 def choose_serial_port():
+    from serial.tools import list_ports
+
     while True:
         ports = sorted(list_ports.comports())
         espressif = [port for port in ports if (port.vid, port.pid) == ESPRESSIF_USB_SERIAL_JTAG]
@@ -44,6 +40,8 @@ def choose_serial_port():
 
 
 def offer_hook_setup():
+    import desk_bridge
+
     try:
         if desk_bridge.user_hooks_configured(DEFAULT_PORT):
             return
@@ -57,6 +55,8 @@ def offer_hook_setup():
 
 
 def run_interactive(args):
+    import desk_bridge
+
     try:
         print("Agent Desk Bridge")
         serial_port = choose_serial_port()
@@ -83,8 +83,12 @@ def run_interactive(args):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["hook"]:
+        # A tool can start several short-lived hooks. Do not load serial
+        # discovery, the HTTP server or session-log watchers in those processes.
+        import desk_hook
         return desk_hook.main(argv[1:])
 
+    import desk_bridge
     args = ["--snapshot", str(snapshot_path()), "--codex-auto"]
     return desk_bridge.main([*args, *argv]) if argv else run_interactive(args)
 

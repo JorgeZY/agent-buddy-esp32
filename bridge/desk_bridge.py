@@ -55,6 +55,7 @@ TOOL_ACTIONS = {"Bash": "运行命令", "PowerShell": "运行命令", "Read": "�
 FILE_WRITES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 FILE_PREVIEW_BYTES = 255
 RECENT_USE_LIMIT = 128
+TOOL_TIMEOUT = 900
 
 
 @dataclass
@@ -71,15 +72,23 @@ class ToolTrail:
         self.calls = deque(maxlen=RECENT_TOOL_LIMIT)
         self.changes = deque(maxlen=RECENT_TOOL_LIMIT)
         self.recent = OrderedDict()
+        # In-flight tools can outlive the five visible rows. Keep only opaque
+        # call IDs and start times, never extra commands or file contents.
+        self.running = OrderedDict()
         self.count = 0
 
-    def start(self, event, tool, preview):
+    def start(self, event, tool, preview, now):
         use = opaque_field(event, "tool_use_id")
         if use and use in self.recent:
             return False
         call = ToolCall(tool, preview, use)
         self.calls.appendleft(call)
         self.count += 1
+        if tool != "AskUserQuestion":
+            self.running[use] = now
+            self.running.move_to_end(use)
+            if len(self.running) > RECENT_USE_LIMIT:
+                self.running.popitem(last=False)
         if use:
             # Remember IDs beyond the five visible rows. A slow edit may finish later.
             # Retain only file previews, never old shell arguments, outside the trail.
@@ -90,6 +99,7 @@ class ToolTrail:
 
     def finish(self, event, tool):
         use = opaque_field(event, "tool_use_id")
+        self.running.pop(use, None)
         if not use:
             return
         call = self.recent.get(use) or next((c for c in self.calls if c.use_id == use), None)
@@ -190,6 +200,23 @@ def limit_tool_history(snapshot, maximum):
     return result
 
 
+def status_frame(snapshot):
+    """Retry an expired USB stream with the required session fields only."""
+    result = {"generated_at_ms": snapshot["generated_at_ms"]}
+    for group in ("sessions", "overflow_sessions"):
+        if group not in snapshot:
+            continue
+        result[group] = []
+        for record in snapshot[group]:
+            card = {k: record[k] for k in ("agent", "session_id", "state", "connected", "demo", "elapsed_seconds")}
+            card["project"] = limited(record.get("project"), 127) or "Agent Desk"
+            card["action"] = limited(record.get("action"), 255)
+            tool = limited(record.get("last_tool"), 120)
+            card["detail"] = "Tool: " + tool if tool else ""
+            result[group].append(card)
+    return result
+
+
 def write_atomic(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,9 +250,11 @@ def empty_slot(index):
 
 
 class DeskStore:
-    def __init__(self, event_timeout=120, clock=time.monotonic, *, daily_path=None, history_ready=True):
+    def __init__(self, event_timeout=120, clock=time.monotonic, *, daily_path=None, history_ready=True,
+                 tool_timeout=TOOL_TIMEOUT):
         self.clock = clock
         self.event_timeout = event_timeout
+        self.tool_timeout = tool_timeout
         self.lock = threading.RLock()
         self.slots = [None] * CARD_COUNT
         self.session_names = {}
@@ -234,6 +263,19 @@ class DeskStore:
         self.history_ready = history_ready
         self.completion_storage_failed = False
         self.early_context = {}
+        self.link_events = deque(maxlen=24)
+
+    def _link_event(self, reason, agent, state):
+        # Called under self.lock. No session IDs, names, paths, arguments or answers.
+        self.link_events.append((self.clock(), reason, agent, state))
+
+    def diagnostics(self):
+        with self.lock:
+            now = self.clock()
+            return {"online": sum(1 for s in self.slots if s and s["connected"]),
+                    "events": [{"seconds_ago": int(max(0, now - at)), "reason": reason,
+                                "agent": agent, "state": state}
+                               for at, reason, agent, state in self.link_events]}
 
     def observe_context(self, sample):
         if not isinstance(sample, dict):
@@ -276,12 +318,18 @@ class DeskStore:
         with self.lock:
             now = self.clock()
             index = next((i for i, s in enumerate(self.slots) if s and s["session_id"] == sid), None)
+            previous = self.slots[index]["state"] if index is not None else "new"
+            if event.get("preview_omitted") is True or (name in DETAIL_EVENTS and event.get("tool_preview") and not preview):
+                self._link_event("preview_omitted", agent, previous)
             if agent == "claude":
                 if name in WORKER_EVENTS or "worker_id" in event:
                     if index is not None:
                         parent = self.slots[index]
                         if parent["connected"] and parent["studio"].worker(event, tool, preview, now):
                             parent["seen"] = now
+                    return
+                if name in ("SessionEnd", "Stop", "StopFailure") and self.claude_completions.superseded(event):
+                    self._link_event("old_turn_ignored", agent, previous)
                     return
                 if name in TOOL_EVENTS or name == "PostToolBatch":
                     if self.claude_completions.finished(event):
@@ -327,6 +375,14 @@ class DeskStore:
                 if early and now - early[0] <= 10:
                     s["studio"].sample(early[1])
                 s["studio"].observe(event, now)
+            self._freeze(s, now)
+            if name == "PostToolBatch":
+                uses = event.get("completed_tool_uses")
+                if isinstance(uses, list):
+                    for use in uses:
+                        if isinstance(use, str):
+                            s["trail"].running.pop(use, None)
+                s["trail"].running.pop("", None)
             if completion_only and not s["approvals"]:
                 # A terminal denial may have no PostToolUse. A batch can also
                 # beat the asynchronous permission status hook to the bridge.
@@ -335,12 +391,14 @@ class DeskStore:
                 if (agent != "claude" or s["state"] != "working" or not calls or not calls[0].use_id
                         or not isinstance(uses, list) or calls[0].use_id not in uses):
                     return
-            self._freeze(s, now)
             if agent == "claude":
-                if name == "PreToolUse" and not s["trail"].start(event, tool, preview):
+                if name == "PreToolUse" and not s["trail"].start(event, tool, preview, now):
                     return
                 if name in ("PostToolUse", "PostToolUseFailure"):
                     s["trail"].finish(event, tool)
+                if (name in ("Stop", "StopFailure", "SessionEnd", "PreCompact")
+                        or notification == "idle_prompt"):
+                    s["trail"].running.clear()
             if not self._apply_approval_event(s, event, name, tool, preview, native_codex, notification):
                 s["seen"] = now
                 return
@@ -378,8 +436,10 @@ class DeskStore:
             elif name == "Stop":
                 state, action = "done", "本轮回复结束"
             elif name == "SessionEnd":
+                self._link_event("session_end", agent, state)
                 state, action = "offline", "会话已结束"
             elif name == CODEX_STALE_EVENT:
+                self._link_event("codex_stale", agent, state)
                 state, action = "offline", "实时状态未知"
             if preview or (agent == "claude" and name == "PreToolUse"):
                 s["detail"] = preview
@@ -450,17 +510,29 @@ class DeskStore:
                 pending.clear()
         return not pending
 
+    def _deadline(self, s):
+        deadline = s["seen"] + self.event_timeout
+        running = s["trail"].running
+        if (s["agent"] == "claude" and s["state"] in ("working", "thinking")
+                and running and not s["approvals"]):
+            # A tool can be silent until its result. Reading our own snapshots
+            # must never restart this grace period or keep an abandoned CLI alive.
+            deadline = max(deadline, next(reversed(running.values())) + self.tool_timeout)
+        return deadline
+
     def _freeze(self, s, now):
         if s["state"] in ACTIVE and s["elapsed"] is not None:
             # Once event freshness expires the bridge stops claiming active time.
-            until = min(now, s["seen"] + self.event_timeout)
+            until = min(now, self._deadline(s))
             s["elapsed"] += max(0, until - s["anchor"])
         s["anchor"] = now
 
     def _refresh(self, s, now):
         self._freeze(s, now)
-        if s["state"] != "offline" and now - s["seen"] > self.event_timeout:
+        if s["state"] != "offline" and now > self._deadline(s):
+            self._link_event("event_timeout", s["agent"], s["state"])
             s["approvals"].clear()
+            s["trail"].running.clear()
             s["studio"] = ClaudeStudio()
             s.update(state="offline", connected=False, action="实时状态未知")
 
@@ -638,6 +710,9 @@ class DeskHandler(BaseHTTPRequestHandler):
             self.reply(403); return
         if self.path == "/status":
             value = self.server.store.snapshot()
+        elif self.path == "/diagnostics":
+            value = self.server.store.diagnostics()
+            value["usb"] = self.server.device.diagnostics() if self.server.device else None
         elif self.path == "/device":
             value = self.server.device.status() if self.server.device else None
         else:
@@ -851,6 +926,9 @@ class DeskDevice:
         self.report = None
         self.next_probe = 0
         self.interactions = DeskInteractions()
+        self.recovering = False
+        self.boot_until = None
+        self.recoveries = self.io_errors = 0
 
     def status(self):
         report = self.report
@@ -858,9 +936,18 @@ class DeskDevice:
             return {"status": report[1]}
         return None
 
+    def diagnostics(self):
+        report = self.status()
+        fields = report["status"].split() if report else ()
+        return {"report_received": bool(report), "recoveries": self.recoveries,
+                "live": True if "LIVE=1" in fields else False if "LIVE=0" in fields else None,
+                "filter": "online" if "FILTER=online" in fields else "all" if "FILTER=all" in fields else None,
+                "io_errors": self.io_errors, "recovering": self.recovering}
+
     def interaction_ready(self):
         report = self.status()
-        return (self.ready and self.link.is_open and report is not None
+        return (self.ready and not self.recovering and self.link.is_open and report is not None
+                and "LIVE=0" not in report["status"].split()
                 and "INTERACTION=1" in report["status"].split())
 
     def publish(self, snapshot):
@@ -874,6 +961,17 @@ class DeskDevice:
             for row in complete.splitlines():
                 if row.startswith(b"DESK/1 PSRAM=") and len(row) <= 512 and row.isascii():
                     self.report = (now, row.decode("ascii"))
+                    # The boot report and a queued ping can both precede the
+                    # first accepted frame. Count only a persistent or new loss.
+                    if self.boot_until is None:
+                        self.boot_until = now + 3
+                    if b"LIVE=1" in row.split():
+                        self.boot_until = 0
+                        self.recovering = False
+                    elif now >= self.boot_until and b"LIVE=0" in row.split() and not self.recovering:
+                        self.recovering = True
+                        self.recoveries += 1
+                        print("Agent Desk: display reports LIVE=0. Retrying with session status only.", flush=True)
             if not self.ready:
                 if not self.report:
                     self.link.write(b"\nping\n")
@@ -902,13 +1000,17 @@ class DeskDevice:
                         snapshot["overflow_sessions"] = overflow[:available]
                     else:
                         snapshot.pop("overflow_sessions")
+            if self.recovering:
+                snapshot = status_frame(snapshot)
             entries = self.interactions.display_entries() if supports_interactions else []
             if entries:
                 snapshot = limit_tool_history(snapshot, USB_LINE_BYTES - len(usb_json(entries)) - len(b',"interactions":'))
             frame = usb_json(snapshot) + b"\n"
             if len(frame) > USB_LINE_BYTES:
-                print("Agent Desk USB snapshot exceeds the line buffer", file=sys.stderr, flush=True)
-                return
+                frame = usb_json(status_frame(snapshot)) + b"\n"
+                if len(frame) > USB_LINE_BYTES:
+                    print("Agent Desk USB snapshot exceeds the line buffer", file=sys.stderr, flush=True)
+                    return
             if supports_interactions:
                 section = b',"interactions":['
                 skipped = []
@@ -941,11 +1043,14 @@ class DeskDevice:
                 self.next_probe = now + 1
         except OSError:
             if self.ready:
+                self.io_errors += 1
                 print(f"Agent Desk USB disconnected from {self.port}", flush=True)
             self.close()
 
     def close(self):
         self.ready = False
+        self.recovering = False
+        self.boot_until = None
         self.interactions.disconnect()
         self.link.close()
         self.received = b""
@@ -962,6 +1067,8 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=47824)
     p.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     p.add_argument("--event-timeout", type=int, default=120)
+    p.add_argument("--tool-timeout", type=int, default=TOOL_TIMEOUT,
+                   help="Seconds to keep an unfinished Claude tool live (default 900, 0 disables extra time)")
     config = p.add_mutually_exclusive_group()
     config.add_argument("--write-settings", type=Path, help="Only generate a Claude --settings file; no global config edit")
     config.add_argument("--write-codex-hooks", type=Path, help="Merge the Codex approval hooks into the given hooks.json")
@@ -974,8 +1081,8 @@ def main(argv=None):
     p.add_argument("--codex-auto", action="store_true", help="Track recent local interactive Codex sessions")
     p.add_argument("--duration", type=float, default=0, help="Optional bridge run time for smoke tests")
     args = p.parse_args(argv)
-    if not 1 <= args.port <= 65535 or not 10 <= args.event_timeout <= 86400:
-        p.error("port must be 1..65535; event timeout 10..86400")
+    if not 1 <= args.port <= 65535 or not 10 <= args.event_timeout <= 86400 or not 0 <= args.tool_timeout <= 86400:
+        p.error("port must be 1..65535, event timeout 10..86400, tool timeout 0..86400")
     if args.write_settings:
         write_atomic(args.write_settings, settings(args.port))
         print(str(args.write_settings.resolve()))
@@ -998,7 +1105,7 @@ def main(argv=None):
         p.error("Simulator executable missing. Run start-simulator.cmd first to build it.")
     device = DeskDevice(args.serial_port) if args.serial_port else None
     daily_path = args.snapshot.with_name(args.snapshot.stem + "-completions.json")
-    store = DeskStore(args.event_timeout, daily_path=daily_path, history_ready=False)
+    store = DeskStore(args.event_timeout, daily_path=daily_path, history_ready=False, tool_timeout=args.tool_timeout)
     try:
         server = DeskServer(("127.0.0.1", args.port), store, device)
     except OSError:
