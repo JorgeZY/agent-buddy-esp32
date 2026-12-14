@@ -10,9 +10,10 @@ import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from flasher import engine
+from flasher import editor, engine, packages
+from flasher.images import BAUDS, TITLES, Plan, size_text
 from flasher.esplink import EspLink, Port, scan_ports
 
 INK, MUTED, BLUE = "#17263e", "#576880", "#285bd9"
@@ -44,10 +45,11 @@ def redact(text: str) -> str:
 
 
 def run_job(out: queue.Queue, root: Path, port: str, mode: engine.Mode,
-            expected: engine.Device | None, manual: bool, factory=EspLink):
+            expected: engine.Device | None, manual: bool, plan: Plan | None = None,
+            baud: int = 115200, factory=EspLink):
     job = engine.Job(lambda key, value: out.put((key, value)), root)
     try:
-        result = job.run(factory(job), port, mode, expected, manual)
+        result = job.run(factory(job), port, mode, expected, manual, plan, baud)
     except (Exception, SystemExit) as exc:
         detail = f"{type(exc).__name__} · {exc}"
         out.put(("error", (engine.describe_failure(job, exc), detail, job.started_write)))
@@ -63,6 +65,10 @@ class App:
         self.ports: list[Port] = []
         self.detected: engine.Device | None = None
         self.current = False
+        self.plan: Plan | None = None
+        self.input_file: Path | None = None
+        self.load_failed = False
+        self.file_task = ""
         self.backup: Path | None = None
         self.lines: list[str] = []
         self.busy = False
@@ -71,17 +77,21 @@ class App:
         self.step, self.step_state = 0, "idle"
         self.closing_hint = False
         self.scale = max(0.8, min(window.winfo_fpixels("1i") / 96,
-                                  (window.winfo_screenheight() - 98) / 614,
-                                  (window.winfo_screenwidth() - 30) / 780))
+                                  (window.winfo_screenheight() - 98) / 698,
+                                  (window.winfo_screenwidth() - 30) / 852))
         px = self.px
         window.title(f"Agent Desk  ·  固件刷写工具  v{engine.VERSION}")
         window.configure(bg=PAPER)
-        window.geometry(f"{px(780)}x{px(614)}")
-        window.minsize(px(702), px(565))
+        window.geometry(f"{px(852)}x{px(698)}")
+        window.minsize(px(770), px(640))
         window.protocol("WM_DELETE_WINDOW", self.quit)
         window.bind("<F5>", lambda _: self.refresh() if not self.busy else None)
+        window.bind("<Control-o>", lambda _: self.pick_file())
+        window.bind("<Control-s>", lambda _: self.save_plan())
+        window.bind("<Control-r>", lambda _: self.reload())
         self._layout()
-        self.log(f"Agent Desk Flasher v{engine.VERSION}  ·  固件 v{engine.FIRMWARE}  ·  esptool 5.6.0")
+        self.log(f"Agent Desk Flasher v{engine.VERSION}  ·  ESP32-S3  ·  esptool 5.6.0")
+        self.show_plan()
         self.refresh()
         self.poll_id = window.after(65, self._pump)
 
@@ -126,9 +136,13 @@ class App:
         title = tk.Frame(head, bg=PAPER)
         title.pack(side="left")
         self.label(title, "Agent Desk", 23, INK, True).pack(anchor="w")
-        self.label(title, f"{engine.BOARD}   /   ESP32-S3", 13, MUTED).pack(anchor="w")
-        self.label(head, f"固件  v{engine.FIRMWARE}", 14, BLUE, True, bg="#e1eaff").pack(
-            side="right", ipadx=px(13), ipady=px(6))
+        self.label(title, f"ESP32-S3   /   固件刷写工具  v{engine.VERSION}", 13, MUTED).pack(anchor="w")
+        self.use_default = self.button(head, "使用内置固件", lambda: self.set_plan(None))
+        self.use_default.pack(side="right")
+        self.export = self.button(head, "保存方案…", self.save_plan)
+        self.export.pack(side="right", padx=px(8))
+        self.restore = self.button(head, "恢复备份…", self.pick_backup)
+        self.restore.pack(side="right")
 
         device = self.card(body, 16)
         device.pack(fill="x", pady=(0, px(12)))
@@ -148,10 +162,28 @@ class App:
                   foreground=[("readonly", INK)], selectbackground=[("readonly", "#f9fbff")],
                   selectforeground=[("readonly", INK)])
         win.option_add("*TCombobox*Listbox.font", self.font(14))
+        self.baud = ttk.Combobox(device, state="readonly", style="Port.TCombobox",
+                                 font=self.font(14), values=BAUDS, width=8)
+        self.baud.current(0)
+        self.baud.pack(side="right")
+        self.baud.bind("<<ComboboxSelected>>", lambda _: self.selected())
+        self.label(device, "波特率", 13, MUTED).pack(side="right", padx=(px(14), px(8)))
         self.combo = ttk.Combobox(device, state="readonly", style="Port.TCombobox",
                                   font=self.font(14), width=20)
         self.combo.pack(side="left", fill="x", expand=True)
         self.combo.bind("<<ComboboxSelected>>", lambda _: self.selected())
+
+        source = self.card(body, 16)
+        source.pack(fill="x", pady=(0, px(12)))
+        self.customize = self.button(source, "自定义地址…", self.edit_plan)
+        self.customize.pack(side="right")
+        self.browse = self.button(source, "选择固件…", self.pick_file)
+        self.browse.pack(side="right", padx=px(9))
+        self.reload_btn = self.button(source, "重新载入", self.reload)
+        self.source_title = self.label(source, "", 15, INK, True, anchor="w")
+        self.source_title.pack(fill="x")
+        self.source_details = self.label(source, "", 13, MUTED, anchor="w")
+        self.source_details.pack(fill="x", pady=(px(3), 0))
 
         pane = self.card(body, 20)
         pane.pack(fill="x", pady=(0, px(12)))
@@ -172,6 +204,8 @@ class App:
         foot.pack(fill="x")
         self.install = self.button(foot, "完整重装…", self.full_install)
         self.install.pack(side="right")
+        self.backup_btn = self.button(foot, "仅备份", self.only_backup)
+        self.backup_btn.pack(side="right", padx=px(8))
         self.status = self.label(foot, "", 13, MUTED, anchor="w")
         self.status.pack(side="left", expand=True, fill="x")
 
@@ -248,6 +282,121 @@ class App:
         except OSError as exc:
             self.log(f"无法打开备份目录 · {exc}", "error")
 
+    def show_plan(self):
+        if self.load_failed:
+            title, details = "未载入固件", "请重新选择有效文件，或明确切换回内置固件。"
+        elif self.plan:
+            plan = self.plan
+            first = plan.parts[0]
+            title = plan.label
+            if len(plan.parts) > 1 and self.input_file:
+                title += f" · {self.input_file.name}"
+            if len(title) > 48:
+                title = title[:31] + "…" + title[-14:]
+            location = f"0x{first.address:X}"
+            if len(plan.parts) > 1:
+                location = "分段写入"
+            digest = f"方案 {plan.token[:12]}" if len(plan.parts) > 1 else f"SHA-256 {first.digest[:12]}"
+            details = f"{location}    ·    {size_text(plan.total)}    ·    {digest}"
+        else:
+            title = f"内置固件   ·   Agent Desk v{engine.FIRMWARE}"
+            details = f"{engine.BOARD}   /   选择本地 BIN、ZIP 或 JSON 即可切换"
+        self.source_title.configure(text=title, fg=RED if self.load_failed else INK)
+        self.source_details.configure(text=details)
+
+    def set_plan(self, plan: Plan | None, source: Path | None = None):
+        if self.busy:
+            return
+        self.plan, self.load_failed = plan, False
+        self.input_file = source
+        self.show_plan()
+        self.selected()
+        if plan:
+            self.log(f"已载入{plan.label} · {size_text(plan.total)}")
+            for p in plan.parts:
+                self.log(f"0x{p.address:X}  {p.name}  ·  SHA-256 {p.digest[:16]}…")
+        else:
+            self.log(f"已选择内置 Agent Desk v{engine.FIRMWARE}。")
+
+    def _file_op(self, path: Path, saving=False):
+        if self.busy:
+            return
+        plan, events = self.plan, self.events
+        self.busy, self.file_task = True, ("保存方案" if saving else "载入固件")
+        self.controls()
+        self.status.configure(text=f"正在{self.file_task}，请稍候…")
+
+        def work():
+            try:
+                if saving:
+                    packages.save(path, plan)
+                    events.put(("saved", path))
+                else:
+                    events.put(("loaded", (packages.load(path), path)))
+            except Exception as exc:
+                events.put(("file_error", (path, str(exc))))
+
+        try:
+            threading.Thread(target=work, name="firmware-io", daemon=False).start()
+        except (RuntimeError, OSError) as exc:
+            self.events.put(("file_error", (path, str(exc))))
+
+    def pick_file(self):
+        if not self.busy:
+            path = filedialog.askopenfilename(parent=self.window, title="打开 BIN、方案 ZIP 或 JSON",
+                                               filetypes=editor.FILE_TYPES)
+            if path:
+                self._file_op(Path(path))
+
+    def reload(self):
+        if self.input_file and not self.busy:
+            self._file_op(self.input_file)
+
+    def pick_backup(self):
+        if not self.busy:
+            path = filedialog.askopenfilename(parent=self.window, title="选择原备份目录的 backup.json",
+                                               initialdir=self.root if self.root.exists() else None,
+                                               filetypes=[("设备备份", "backup.json")])
+            if path:
+                if Path(path).name.lower() != "backup.json":
+                    messagebox.showerror("恢复备份", "请选择原目录中的 backup.json。", parent=self.window)
+                    return
+                self._file_op(Path(path))
+
+    def save_plan(self):
+        if self.busy or self.plan is None or self.plan.kind == "restore":
+            return
+        suffix = editor.save_format(self, self.plan)
+        if not suffix:
+            return
+        folder = None
+        if suffix == ".json":
+            try:
+                folder = os.path.commonpath([str(p.source.parent) for p in self.plan.parts])
+            except ValueError:
+                messagebox.showerror("无法保存 JSON", "文件位于不同的盘符，请使用 ZIP。", parent=self.window)
+                return
+        path = filedialog.asksaveasfilename(parent=self.window, title="保存刷写方案", initialdir=folder,
+                                            initialfile=f"ESP32-S3-{self.plan.token[:8]}{suffix}",
+                                            defaultextension=suffix, filetypes=[("刷写方案", "*" + suffix)])
+        if path:
+            self._file_op(Path(path), saving=True)
+
+    def edit_plan(self):
+        if self.busy:
+            return
+        result = editor.Editor(self, self.plan).run()
+        if result:
+            self.set_plan(result)
+
+    def only_backup(self):
+        if self.busy or not self.detected:
+            return
+        dev = self.detected
+        if messagebox.askokcancel("只读备份", f"{dev.label}\n\n备份整片 Flash 到本机，不会写入设备。"
+                                  "\n备份可能包含私密设置，请妥善保管。", parent=self.window):
+            self.start("backup")
+
     @property
     def port(self) -> str:
         index = self.combo.current()
@@ -287,7 +436,9 @@ class App:
         self.current = False
         self.step, self.percent, self.step_state = 0, 0, "idle"
         self.draw_rail()
-        if self.port:
+        if self.load_failed:
+            title, hint = "请选择有效固件", "上次载入失败，已暂停检测和刷写。"
+        elif self.port:
             title = "准备检测设备"
             hint = ("按住 BOOT，短按 RST，松开 BOOT 后再点检测。"
                     if self.manual.get() else "请先关闭下载工具、桥接和串口监视器。\n检测会短暂重启屏幕，不会写入固件。")
@@ -295,29 +446,50 @@ class App:
             title, hint = "等待连接", "用 USB 数据线连接屏幕，点击刷新，再选择对应的 COM 端口。"
         self.summary.configure(text=title, fg=INK)
         self.hint.configure(text=hint)
-        self.status.configure(text="默认仅更新应用，保留设置。检测通过后才能写入。")
+        self.status.configure(text="先检测，再核对设备与写入范围。" if self.plan or self.load_failed
+                              else "默认仅更新应用，保留设置。检测通过后才能写入。")
         self.controls()
 
     def controls(self):
         self.combo.configure(state="disabled" if self.busy else "readonly")
-        for control in (self.rescan, self.manual_btn):
+        self.baud.configure(state="disabled" if self.busy else "readonly")
+        for control in (self.rescan, self.manual_btn, self.restore, self.browse, self.customize, self.reload_btn):
             control.configure(state="disabled" if self.busy else "normal")
+        self.use_default.configure(state="normal" if not self.busy and (self.plan or self.load_failed) else "disabled")
+        self.export.configure(state="normal" if not self.busy and self.plan and self.plan.kind != "restore"
+                              else "disabled")
         dev = self.detected
-        allowed = bool(self.port) and not self.busy
+        allowed = bool(self.port) and not self.busy and not self.load_failed
         action = "备份并升级" if dev and dev.compatible else "检测设备"
+        if dev and self.plan:
+            action = {"app": "备份并升级", "merged": "备份并重装", "custom": "备份并写入",
+                      "restore": "备份并恢复"}[self.plan.kind]
         if dev and self.current:
             action = "重新检测"
         self.action.configure(text="处理中…" if self.busy else action,
                               state="normal" if allowed else "disabled", bg=BLUE if allowed else "#98abca")
-        full = dev and dev.capacity == engine.FLASH_SIZE and not self.busy
+        self.backup_btn.configure(state="normal" if dev and allowed else "disabled")
+        full = dev and dev.capacity == engine.FLASH_SIZE and allowed and not self.plan
         self.install.configure(state="normal" if full else "disabled")
+        if self.input_file and not self.reload_btn.winfo_manager():
+            self.reload_btn.pack(side="right", before=self.source_title)
+        elif not self.input_file and self.reload_btn.winfo_manager():
+            self.reload_btn.pack_forget()
+        if self.plan and self.install.winfo_manager():
+            self.install.pack_forget()
+        elif not self.plan and not self.install.winfo_manager():
+            self.install.pack(side="right", before=self.backup_btn)
 
     def primary(self):
-        if self.busy or not self.port:
+        if self.busy or not self.port or self.load_failed:
             return
         dev = self.detected
-        if not dev or not dev.compatible or self.current:
+        if not dev or (not self.plan and not dev.compatible) or self.current:
             self.start("probe")
+            return
+        if self.plan:
+            if editor.confirm(self, self.plan, dev):
+                self.start("external")
             return
         manual = "\n手动模式下，请先让屏幕再次进入下载模式。" if self.manual.get() else ""
         if messagebox.askokcancel("确认升级", f"{dev.label}\n\n请确认这块屏幕是 {engine.BOARD}。"
@@ -327,7 +499,7 @@ class App:
 
     def full_install(self):
         dev = self.detected
-        if self.busy or not dev or dev.capacity != engine.FLASH_SIZE:
+        if self.busy or self.plan or self.load_failed or not dev or dev.capacity != engine.FLASH_SIZE:
             return
         prompt = f"{dev.label}\n仅限 {engine.BOARD} 4 MB 新板或整机恢复。"
         prompt += "\n此操作会备份并覆盖全部固件、分区和设备设置。\n普通升级请取消。"
@@ -339,7 +511,7 @@ class App:
             self.start("install")
 
     def start(self, mode):
-        if self.busy:
+        if self.busy or self.load_failed:
             return
         self.busy = True
         self.closing_hint = False
@@ -348,12 +520,13 @@ class App:
         self.controls()
         self.draw_rail()
         self.summary.configure(text="正在连接设备", fg=INK)
-        self.hint.configure(text="正在校验内置固件，请保持 USB 连接。")
-        verb = {"probe": "只读检测", "upgrade": "保留设置升级", "install": "完整重装"}[mode]
-        self.log(f"{verb} · {self.port} · " + ("手动连接" if self.manual.get() else "自动连接"))
+        self.hint.configure(text="正在核对任务信息，请保持 USB 连接。")
+        verb = {"probe": "只读检测", "upgrade": "保留设置升级", "install": "完整重装",
+                "external": "外部方案", "backup": "只读备份"}[mode]
+        self.log(f"{verb} · {self.port} · {self.baud.get()} · " + ("手动连接" if self.manual.get() else "自动连接"))
         self.status.configure(text="正在准备…")
         args = (self.events, self.root, self.port, mode, self.detected if mode != "probe" else None,
-                self.manual.get())
+                self.manual.get(), self.plan, int(self.baud.get()))
         try:
             threading.Thread(target=self.worker, args=args, name="esp32-worker", daemon=False).start()
         except (RuntimeError, OSError) as exc:
@@ -367,6 +540,36 @@ class App:
                 break
             if kind == "log":
                 self.log(data)
+            elif kind in ("loaded", "saved", "file_error"):
+                operation = self.file_task
+                self.file_task, self.busy = "", False
+                if kind == "loaded":
+                    plans, path = data
+                    chosen = editor.choose(self, plans)
+                    if chosen:
+                        self.set_plan(chosen, path)
+                    else:
+                        self.status.configure(text="取消载入，仍使用之前的方案。")
+                elif kind == "saved":
+                    self.log(f"已保存并校验方案 · {data.name}", "ok")
+                    if data.suffix.lower() == ".json":
+                        self.input_file = data
+                        self.show_plan()
+                        self.status.configure(text="已保存 JSON。重新编译后点击「重新载入」。")
+                    else:
+                        self.status.configure(text="已保存 ZIP，可直接在另一台电脑上导入。")
+                else:
+                    path, data = data
+                    if operation == "载入固件":
+                        self.input_file = path
+                        self.plan, self.load_failed = None, True
+                        self.show_plan()
+                        self.selected()
+                        self.summary.configure(text="固件载入失败", fg=RED)
+                        self.hint.configure(text=redact(data))
+                    self.status.configure(text=f"{operation}失败，详情见操作日志。")
+                    self.log(f"{operation}失败 · {data}", "error")
+                self.controls()
             elif kind == "backup":
                 self.backup = data
             elif kind == "phase":
@@ -392,7 +595,7 @@ class App:
                 self.controls()
             elif kind == "done":
                 self.finish(data)
-        if self.busy:
+        if self.busy and not self.file_task:
             elapsed = int(time.monotonic() - self.started)
             progress = f"{self.percent}%    ·    " if self.step else ""
             state = "完成后可关闭窗口" if self.closing_hint else LABELS[self.step]
@@ -408,25 +611,35 @@ class App:
         if result.mode == "probe":
             self.detected = dev
             self.current = result.skipped
-            self.step = 1 if dev.compatible else 0
-            self.step_state = "idle" if dev.compatible else "error"
-            title = "设备检查通过" if dev.compatible else "分区不匹配"
+            eligible = bool(self.plan or dev.compatible)
+            self.step = 1 if eligible else 0
+            self.step_state = "idle" if eligible else "error"
+            title = "设备检查通过" if eligible else "分区不匹配"
             hint = dev.label
-            if dev.compatible:
+            if self.plan:
+                hint += f"\n{TITLES[self.plan.kind]} · {len(self.plan.parts)} 个写入区域。请确认实际板型和固件来源。"
+            elif dev.compatible:
                 hint += "\n升级只写入应用区 0x10000。请确认实际板型为 JC4827W543C。"
             else:
                 hint += ("\n已禁用升级。仅在确认是同型号新板或需要重装时，才选完整重装。"
                          if dev.capacity == engine.FLASH_SIZE else "\n已禁用写入。请确认板型和原分区。")
             status = "手动模式下，写入前请再次进入下载模式。" if self.manual.get() else "检测结束，尚未写入任何固件。"
             if self.current:
-                title = f"已是 v{engine.FIRMWARE}"
-                hint = dev.label + "\n应用区摘要与内置固件一致，无需重复刷写。"
+                title = "所选内容已一致" if self.plan else f"已是 v{engine.FIRMWARE}"
+                hint = dev.label + "\n目标区域与固件摘要一致，无需重复刷写。"
                 status = "未改动设备数据。确认屏幕正常启动后即可打开桥接。"
+        elif result.mode == "backup":
+            self.detected = None
+            self.step, self.step_state = 2, "idle"
+            title = "设备备份完成"
+            hint = dev.label + "\n原始镜像已保存并校验，没有写入设备。"
+            status = "点击「打开备份」查看原始镜像和 backup.json。"
         else:
             self.detected = None
             self.step, self.step_state = 4, "done"
             title = "已是当前版本" if result.skipped else "写入与校验完成"
-            hint = f"固件 v{engine.FIRMWARE} 已通过逐字节回读校验。确认屏幕启动后即可打开桥接。"
+            hint = ("所选区域已通过逐字节回读校验，请确认设备启动状态。" if self.plan else
+                    f"固件 v{engine.FIRMWARE} 已通过逐字节回读校验。确认屏幕启动后即可打开桥接。")
             status = "已跳过重复写入，备份保存在本机。" if result.skipped else "已保存刷写前备份，可在下方打开。"
         if not result.reset_ok:
             status = "自动复位失败，请按一下 RST 再继续。"

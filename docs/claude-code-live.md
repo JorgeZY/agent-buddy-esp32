@@ -134,7 +134,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-dev
 
 ### 选择刷写文件
 
-在 Windows 上也可以直接使用[图形化刷写工具](flasher-windows.md)。它内置发行版固件，支持只读检测、升级前备份和写后回读校验。
+在 Windows 上也可以直接使用[图形化刷写工具](flasher-windows.md)。先退出桥接释放串口。点「选择固件」打开新版固件 ZIP，选「应用升级」，或直接打开应用 BIN。自行编译时可保存 JSON 方案，编译后按 Ctrl+R 重新载入。检测通过并确认后，工具会先备份、再写入和回读校验。确认屏幕启动后再打开桥接。
 
 确认编译成功后，从 `.tools/arduino/desk-binaries/` 选一个文件。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。刷写前关闭占用目标 COM 口的桥接程序和串口监视器，备份需要保留的数据。
 

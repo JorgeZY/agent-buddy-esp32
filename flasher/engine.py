@@ -13,7 +13,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Literal, Protocol
 
-VERSION = "0.3.1"
+from flasher.images import (APP_SIZE, BAUDS, FLASH_SIZE, MAX_FLASH, OFFSET, TABLE, TABLE_SIZE,
+                            Blocked, Part, Plan, sha, size_text)
+
+VERSION = "0.4.0"
 FIRMWARE = "0.3.0"
 BOARD = "JC4827W543C"
 APP = "agent_desk_device.ino.bin"
@@ -21,17 +24,7 @@ FULL = "agent_desk_device.ino.merged.bin"
 APP_SHA = "56f1568736146d6e94e7d2e4b7a8ab2ea4c2113ef16df565aaf4fbd944a5592f"
 FULL_SHA = "93ec2123d59b9108549373b47807100f76ae9cee9091a0f262063f89f9a04a81"
 TABLE_SHA = "aaae2888c5a6a348004b5b436f47abb25ae32e72d9003902955a998eda723edd"
-TABLE, TABLE_SIZE = 0x8000, 0xC00
-OFFSET, APP_SIZE, FLASH_SIZE = 0x10000, 0x300000, 0x400000
-Mode = Literal["probe", "upgrade", "install"]
-
-
-class Blocked(Exception):
-    """An actionable user-facing error. The caller must never continue the job."""
-
-
-def sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+Mode = Literal["probe", "upgrade", "install", "external", "backup"]
 
 
 def firmware_root() -> Path:
@@ -61,6 +54,7 @@ class Device:
     mac: str
     capacity: int
     layout: str
+    plan_token: str = ""
 
     @property
     def compatible(self) -> bool:
@@ -73,6 +67,8 @@ class Device:
     def check(self, mode: Mode) -> None:
         if self.capacity < FLASH_SIZE:
             raise Blocked("Flash 小于 4 MB，无法使用本版固件。")
+        if self.capacity not in (FLASH_SIZE, 2 * FLASH_SIZE, 4 * FLASH_SIZE, MAX_FLASH):
+            raise Blocked("Flash 容量不受支持，支持 4、8、16 或 32 MiB。")
         if mode == "upgrade" and not self.compatible:
             raise Blocked("分区表与 Agent Desk 不符，已停止升级。请先确认板型和原分区。")
         if mode == "install" and self.capacity != FLASH_SIZE:
@@ -98,7 +94,7 @@ class Transport(Protocol):
 
 def save_backup(root: Path, device: Device, data: bytes) -> Path:
     """A new directory for every attempt. Check persisted data before allowing erase."""
-    if len(data) != FLASH_SIZE:
+    if len(data) != device.capacity:
         raise Blocked("备份长度异常，已停止写入。")
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now().astimezone()
@@ -132,6 +128,8 @@ class Job:
         self.started_write = False
         self.verified = False
         self.backup: Path | None = None
+        self.baud = 115200
+        self._base, self._span, self._total = 0, 1, 1
         self._progress = -1
 
     def log(self, line: str):
@@ -139,19 +137,32 @@ class Job:
 
     def phase(self, stage: str, text: str):
         self.stage, self._progress = stage, -1
+        self._base, self._span, self._total = 0, 1, 1
         self.emit("phase", (stage, text))
         self.log(text)
 
     def progress(self, current: int, total: int):
-        percent = min(100, int(current * 100 / max(1, total)))
+        percent = min(100, int((self._base + self._span * current / max(1, total)) * 100 / self._total))
         if percent > self._progress and self.stage in ("backup", "write", "verify"):
             self._progress = percent
             self.emit("progress", percent)
 
+    def _read(self, link: Transport, start: int, size: int, base: int, total: int) -> bytes:
+        # Limit per-transfer memory use and timeouts on larger flash chips.
+        chunks = []
+        for pos in range(0, size, FLASH_SIZE):
+            count = min(FLASH_SIZE, size - pos)
+            self._base, self._span, self._total = base + pos, count, total
+            chunk = link.read(start + pos, count)
+            if len(chunk) != count:
+                raise Blocked("设备返回的长度不符，请检查连接。")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     def _backup(self, link: Transport, device: Device) -> bytes:
-        self.phase("backup", "正在备份原固件和设置，请保持 USB 连接")
-        data = link.read(0, FLASH_SIZE)
-        if len(data) != FLASH_SIZE or sha(data[TABLE:TABLE + TABLE_SIZE]) != device.layout:
+        self.phase("backup", f"正在备份 {size_text(device.capacity)} 原固件和设置，请保持 USB 连接")
+        data = self._read(link, 0, device.capacity, 0, device.capacity)
+        if sha(data[TABLE:TABLE + TABLE_SIZE]) != device.layout:
             raise Blocked("读取长度或分区表发生变化，请检查 USB 连接后重新检测。")
         if hashlib.md5(data, usedforsecurity=False).hexdigest() != link.digest(0, len(data)):
             raise Blocked("设备与备份的摘要不符，已停止刷写。请检查 USB 连接。")
@@ -160,14 +171,59 @@ class Job:
         self.log(f"备份已保存并校验 · {self.backup.name} / flash-0x0.bin")
         return data
 
+    def _apply(self, link: Transport, saved: bytes, parts: tuple[Part, ...], external: bool) -> bool:
+        regions = []
+        for p in parts:
+            # esptool erases full sectors. Preserve bytes not named in an external plan.
+            tail = saved[p.address + len(p.data):p.end] if external else b""
+            regions.append((p.address, p.data + tail))
+        changes = [(addr, data) for addr, data in regions if saved[addr:addr + len(data)] != data]
+        if changes:
+            self.phase("write", f"正在写入 {len(changes)} 个区域，请勿断电或拔线")
+            self._total = sum(len(data) for _, data in changes)
+            for i, (addr, data) in enumerate(changes, 1):
+                self._span = len(data)
+                self.log(f"写入 {i}/{len(changes)} · 0x{addr:X} · {size_text(len(data))}")
+                self.started_write = True
+                link.write(addr, data)
+                self._base += len(data)
+        else:
+            self.log("目标范围与固件完全一致，跳过擦写。")
+        self.phase("verify", "正在校验所有目标区域，请保持 USB 连接")
+        total = sum(len(data) for _, data in regions)
+        base = 0
+        for addr, data in regions:
+            link.verify(addr, data)
+            if self._read(link, addr, len(data), base, total) != data:
+                raise Blocked(f"0x{addr:X} 写入后回读与固件不一致。请保留备份。")
+            base += len(data)
+        self.verified = True
+        self.log("设备摘要及逐字节回读校验通过。")
+        return not changes
+
     def run(self, link: Transport, port: str, mode: Mode,
-            expected: Device | None = None, manual: bool = False) -> Result:
-        if mode not in ("probe", "upgrade", "install") or not re.fullmatch(r"COM[1-9]\d{0,4}", port):
+            expected: Device | None = None, manual: bool = False,
+            plan: Plan | None = None, baud: int = 115200) -> Result:
+        if (mode not in ("probe", "upgrade", "install", "external", "backup")
+                or not re.fullmatch(r"COM[1-9]\d{0,4}", port)):
             raise Blocked("请选择设备管理器中实际出现的 COM 端口。")
+        if baud not in BAUDS:
+            raise Blocked("波特率不受支持。")
+        self.baud = baud
         if mode != "probe" and (not expected or expected.port != port):
             raise Blocked("串口已变化，请重新检测设备。")
-        app, full = load_firmware(self.image_dir)
-        self.log(f"固件 v{FIRMWARE} · SHA-256 校验通过 · {APP_SHA[:12]}")
+        if (mode == "external" and not plan) or (plan and mode in ("upgrade", "install")):
+            raise Blocked("固件与刷写方式不一致，请重新选择。")
+        token = plan.token if plan else ""
+        if expected and expected.plan_token != token:
+            raise Blocked("刷写方案已变化，请重新检测。")
+        if plan:
+            parts = plan.parts
+            self.log(f"{plan.label} · 方案 SHA-256 {token[:12]}")
+        elif mode != "backup":
+            app, full = load_firmware(self.image_dir)
+            parts = (Part(0, FULL, full),) if mode == "install" else (Part(OFFSET, APP, app),)
+            self.log(f"内置固件 v{FIRMWARE} · SHA-256 校验通过 · {parts[0].digest[:12]}")
         self.phase("connect", f"正在连接 {port}，屏幕可能会短暂重启")
         skipped = False
         reset_ok = True
@@ -177,34 +233,24 @@ class Job:
             table = link.read(TABLE, TABLE_SIZE)
             if len(table) != TABLE_SIZE:
                 raise Blocked("未读到完整分区表，请重新检测。")
-            device = Device(port, mac, capacity, sha(table))
-            self.log(device.label + (" · 分区匹配" if device.compatible else " · 分区不匹配"))
+            device = Device(port, mac, capacity, sha(table), token)
+            self.log(device.label)
             if expected and expected != device:
                 raise Blocked("设备身份或分区已变化。请重新检测并确认目标屏幕。")
             device.check(mode)
-            if mode == "probe" and device.compatible:
-                # The device computes this comparison locally. Do not transfer or
-                # persist its contents until the user has confirmed a write.
-                current = link.digest(OFFSET, len(app))
-                skipped = current == hashlib.md5(app, usedforsecurity=False).hexdigest()
-                self.log(f"应用区摘要与 v{FIRMWARE} " + ("一致。" if skipped else "不同。"))
-            elif mode != "probe":
+            if plan and mode != "backup":
+                plan.check(table, capacity, mac, getattr(link, "revision", None))
+                self.log("所选方案与目标范围检查通过。")
+            if mode == "backup":
+                self._backup(link, device)
+            elif mode == "probe":
+                if plan or device.compatible:
+                    skipped = all(link.digest(p.address, len(p.data)) ==
+                                  hashlib.md5(p.data, usedforsecurity=False).hexdigest() for p in parts)
+                    self.log("设备与所选内容" + ("完全一致。" if skipped else "存在差异。"))
+            else:
                 saved = self._backup(link, device)
-                address, image = (OFFSET, app) if mode == "upgrade" else (0, full)
-                if saved[address:address + len(image)] == image:
-                    skipped = True
-                    self.log("目标范围与固件完全一致，跳过擦写。")
-                else:
-                    self.phase("write", f"正在写入 0x{address:X}，请勿断电或拔线")
-                    self.started_write = True
-                    link.write(address, image)
-                self.phase("verify", "正在校验写入结果，请保持 USB 连接")
-                link.verify(address, image)
-                # Independent byte-for-byte readback, in addition to esptool's digest.
-                if link.read(address, len(image)) != image:
-                    raise Blocked("写入后回读与固件不一致。保留备份，重新进入下载模式后重试。")
-                self.verified = True
-                self.log("设备摘要及逐字节回读校验通过。")
+                skipped = self._apply(link, saved, parts, plan is not None)
         finally:
             # Do not try to boot potentially partial firmware after an interrupted write.
             reset = not self.started_write or self.verified

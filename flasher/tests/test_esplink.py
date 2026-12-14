@@ -24,6 +24,10 @@ class RAMStub(ESP32S3ROM.STUB_CLASS):
         self.reset_count = 0
         self.writes = []
         self.fail = False
+        self.baud = 115200
+
+    def change_baud(self, baud):
+        self.baud = baud
 
     def read_mac(self):
         return (2, 1, 2, 3, 4, 5)
@@ -33,7 +37,7 @@ class RAMStub(ESP32S3ROM.STUB_CLASS):
         return self
 
     def flash_id(self, cache=True):
-        return 0x1640EF
+        return ((len(self.memory).bit_length() - 1) << 16) | 0x40EF
 
     def read_spiflash_sfdp(self, *args):
         return 0x50444653

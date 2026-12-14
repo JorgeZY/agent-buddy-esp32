@@ -78,7 +78,7 @@ class EspLink:
             before="no-reset" if manual else "default-reset",
         ))
         if rom.CHIP_NAME != "ESP32-S3":
-            raise Blocked(f"连接的是 {rom.CHIP_NAME}，请改选 JC4827W543C 的 ESP32-S3 端口。")
+            raise Blocked(f"连接的是 {rom.CHIP_NAME}，请选择 ESP32-S3 端口。")
         if (rom.secure_download_mode or rom.get_secure_boot_enabled()
                 or rom.get_flash_encryption_enabled()):
             raise Blocked("设备启用了安全下载、安全启动或 Flash 加密。请使用原厂授权的固件流程。")
@@ -86,11 +86,14 @@ class EspLink:
         if len(mac) != 6 or mac in (b"\xff" * 6, bytes(6)):
             raise Blocked("无法确认芯片身份，请检查串口并重新检测。")
         self.esp = rom
+        self.revision = rom.get_chip_revision()
         self.esp = cmds.run_stub(rom)
         if not self.esp.IS_STUB:
             raise Blocked("无法启动 ESP32-S3 内存中的烧录程序，请检查下载模式。")
         # Never automatically resume writing to a different device on a reused COM port.
         self.esp.WRITE_FLASH_ATTEMPTS = 1
+        if self.job.baud != 115200:
+            self.esp.change_baud(self.job.baud)
         cmds.attach_flash(self.esp)
         size = cmds.detect_flash_size(self.esp)
         if not size:

@@ -5,10 +5,12 @@ import time
 import tkinter as tk
 from ctypes import wintypes as wt
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
-from flasher import engine
+from flasher import editor, engine
 from flasher.gui import App, Port
+from flasher.images import Part, Plan, inspect_image
 
 user32, gdi = ctypes.windll.user32, ctypes.windll.gdi32
 
@@ -82,6 +84,48 @@ def examples(output, scale):
                              "PermissionError · Access is denied", False)))
     ui._drain()
     grab(win, output / "failure.png")
+    app_bin, full_bin = engine.load_firmware()
+    app = Plan("app", (Part(engine.OFFSET, engine.APP, app_bin, Path(engine.APP)),))
+    plan = Plan("custom", (
+        Part(0, "bootloader.bin", full_bin[:inspect_image(full_bin).length]),
+        Part(0x8000, "partitions.bin", full_bin[0x8000:0x8c00]),
+        Part(0xe000, "boot_app0.bin", full_bin[0xe000:0x10000]),
+        *app.parts,
+    ))
+    ui.text.configure(state="normal")
+    ui.text.delete("1.0", "end")
+    ui.text.configure(state="disabled")
+    ui.log("以下为界面演示数据，未连接开发板。")
+    ui.set_plan(app, Path(engine.APP))
+    ui.finish(engine.Result(dev, "probe"))
+    grab(win, output / "external.png")
+    ui.set_plan(plan)
+    ui.finish(engine.Result(dev, "probe"))
+    grab(win, output / "custom.png")
+
+    def shot(name):
+        def show(_host, dialog):
+            dialog.overrideredirect(True)
+            dialog.attributes("-alpha", 0.01)
+            dialog.geometry("+60+60")
+            dialog.deiconify()
+            dialog.update()
+            grab(dialog, output / name)
+            dialog.destroy()
+        return show
+
+    with patch("flasher.editor._show", shot("editor.png")):
+        editor.Editor(ui, plan).run()
+    with patch("flasher.editor._show", shot("confirm.png")):
+        editor.confirm(ui, plan, dev)
+    with patch("flasher.editor._show", shot("choice.png")):
+        editor.choose(ui, [app, Plan("merged", (Part(0, engine.FULL, full_bin),))])
+    with patch("flasher.editor._show", shot("save.png")):
+        editor.save_format(ui, app)
+    with patch("flasher.editor._show", shot("restore.png")):
+        editor.confirm(ui, Plan("restore", (Part(0, "flash-0x0.bin", full_bin),), dev.mac, dev.capacity), dev)
+    ui.finish(engine.Result(dev, "backup"))
+    grab(win, output / "backup.png")
     win.destroy()
 
 

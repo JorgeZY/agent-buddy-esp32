@@ -6,7 +6,7 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 ![Agent Desk 桌面模拟器预览](simulator/docs/preview.png)
 
-**Windows 图形刷写工具**　[下载固件、刷写工具与桥接整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.3.1/agent-desk-jc4827w543c-windows-x64.zip)。完整解压并关闭串口占用程序，双击 `AgentDeskFlasher.exe`，选择端口，依次点击「检测设备」和「备份并升级」。程序内置 v0.3.0 固件，会在写入前保存本地备份，写入后回读校验。[操作说明与排查](docs/flasher-windows.md)
+**Windows 图形刷写工具**　[下载单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/AgentDeskFlasher.exe) 或 [下载含固件和桥接的整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/agent-desk-jc4827w543c-windows-x64.zip)。完整解压整合包后双击 `AgentDeskFlasher.exe`。内置 Agent Desk v0.3.0，后续可用「选择固件」直接打开新版 BIN 或发行 ZIP。支持多文件自定义地址、保存方案、备份和恢复。[操作截图与说明](docs/flasher-windows.md)
 
 **换电脑后从 Git 源码运行**　屏幕已运行所需版本时，按[源码桥接步骤](docs/claude-code-live.md#从源码运行桥接)配置新电脑即可。需要更新屏幕时，按[编译和刷写说明](docs/claude-code-live.md#构建设备固件)生成 Agent Desk 镜像。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。
 

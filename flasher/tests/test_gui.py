@@ -1,4 +1,5 @@
 """Drive the same Tk buttons as the shipped program, without hardware or user data."""
+import gc
 import tempfile
 import time
 import tkinter as tk
@@ -6,13 +7,24 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from flasher import engine
+from flasher import editor, engine
 from flasher.gui import App, Port, redact
+from flasher.images import Part, Plan
 from flasher.tests.test_esplink import RAMStub
+from flasher.tests.test_images import change_app
+
+
+def descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from descendants(child)
 
 
 class TestGui(unittest.TestCase):
     def setUp(self):
+        # Every case owns its own Tcl interpreter. Dispose any cycles left by the
+        # previous test on this thread, before starting another I/O worker.
+        gc.collect()
         self.win = tk.Tk()
         self.win.withdraw()
         self.ports = [Port("COM2", "Bluetooth", False), Port("COM4", "USB Serial/JTAG", True)]
@@ -31,6 +43,8 @@ class TestGui(unittest.TestCase):
             self.wait()
         self.win.update_idletasks()
         self.ui.quit()
+        del self.ui, self.win
+        gc.collect()
 
     def wait(self):
         start = time.monotonic()
@@ -136,3 +150,146 @@ class TestGui(unittest.TestCase):
         with patch.dict("os.environ", {"USERPROFILE": r"C:\Users\Someone"}):
             self.assertEqual(redact(r"C:\Users\Someone\file 12:34:56:78:9a:bc"),
                              r"%USERPROFILE%\file **:**:**:**:9a:bc")
+
+    def test_open_save_reload_cancel_and_write_external_application(self):
+        binary = self.ui.root.parent / "新编译.bin"
+        link = self.ui.root.parent / "开发版.json"
+        app, _ = engine.load_firmware()
+        binary.write_bytes(app)
+        with patch("flasher.gui.filedialog.askopenfilename", return_value=str(binary)):
+            self.ui.browse.invoke()
+            self.wait()
+        self.connect.assert_not_called()
+        self.assertEqual(self.ui.plan.kind, "app")
+        self.assertTrue(self.ui.reload_btn.winfo_manager())
+        self.assertFalse(self.ui.install.winfo_manager())
+        self.probe()
+        original = self.ui.detected.plan_token
+        with patch("flasher.editor.save_format", return_value=".json"), \
+                patch("flasher.gui.filedialog.asksaveasfilename", return_value=str(link)):
+            self.ui.export.invoke()
+            self.wait()
+        self.assertEqual(self.ui.input_file, link)
+        binary.write_bytes(change_app(app))
+        self.ui.reload_btn.invoke()
+        self.wait()
+        self.assertNotEqual(self.ui.plan.token, original)
+        self.assertIsNone(self.ui.detected)
+        self.assertEqual(self.ui.action["text"], "检测设备")
+        self.probe()
+        with patch("flasher.editor.confirm", return_value=False):
+            self.ui.action.invoke()
+        self.assertFalse(self.stub.writes)
+        with patch("flasher.editor.confirm", return_value=True):
+            self.ui.action.invoke()
+            self.assertEqual(self.ui.browse["state"], "disabled")
+            self.wait()
+        self.assertEqual(self.ui.step, 4)
+        self.assertEqual(self.stub.memory[engine.OFFSET:engine.OFFSET+len(app)], change_app(app))
+        self.ui.use_default.invoke()
+        self.assertIsNone(self.ui.plan)
+        self.assertFalse(self.ui.reload_btn.winfo_manager())
+        self.assertTrue(self.ui.install.winfo_manager())
+
+    def test_failed_load_disarms_previous_plan_without_falling_back(self):
+        self.probe()
+        path = self.ui.root.parent / "bad.bin"
+        path.write_bytes(b"invalid")
+        self.ui._file_op(path)
+        self.wait()
+        self.assertTrue(self.ui.load_failed)
+        self.assertIsNone(self.ui.detected)
+        self.assertEqual(self.ui.action["state"], "disabled")
+        self.ui.action.invoke()
+        self.ui.install.invoke()
+        self.assertFalse(self.stub.writes)
+        self.connect.assert_called_once()
+        path.write_bytes(engine.load_firmware()[0])
+        self.ui.reload()
+        self.wait()
+        self.assertFalse(self.ui.load_failed)
+        self.assertEqual(self.ui.plan.kind, "app")
+        self.assertIsNone(self.ui.detected)
+
+    def test_backup_only_and_import_original_backup(self):
+        self.probe()
+        with patch("flasher.gui.messagebox.askokcancel", return_value=True):
+            self.ui.backup_btn.invoke()
+            self.wait()
+        self.assertFalse(self.stub.writes)
+        self.assertEqual(self.ui.summary["text"], "设备备份完成")
+        self.stub.memory[engine.OFFSET+80] ^= 1
+        path = self.ui.backup / "backup.json"
+        with patch("flasher.gui.filedialog.askopenfilename", return_value=str(path)):
+            self.ui.restore.invoke()
+            self.wait()
+        self.assertEqual(self.ui.plan.kind, "restore")
+        self.assertEqual(self.ui.export["state"], "disabled")
+        self.probe()
+        self.assertEqual(self.ui.action["text"], "备份并恢复")
+        self.assertFalse(self.stub.writes)
+
+    def test_editor_replaces_one_file_and_blocks_overlapping_ranges(self):
+        app, full = engine.load_firmware()
+        root = self.ui.root.parent
+        paths = [root / n for n in ("app.bin", "partitions.bin", "replacement.bin")]
+        for path, data in zip(paths, [app, full[0x8000:0x8C00], change_app(app)]):
+            path.write_bytes(data)
+        dialog = editor.Editor(self.ui, None)
+        with patch("flasher.editor.filedialog.askopenfilenames", return_value=paths[:2]):
+            dialog.add()
+        self.assertEqual(len(dialog.parts), 2)
+        dialog.tree.selection_set("0")
+        dialog.selection()
+        with patch("flasher.editor.filedialog.askopenfilename", return_value=str(paths[2])):
+            dialog.replace()
+        self.assertEqual(dialog.parts[0].address, engine.OFFSET)
+        self.assertEqual(dialog.parts[0].data, change_app(app))
+        dialog.value.set("0x8000")
+        dialog.apply()
+        self.assertIn("重叠", dialog.notice["text"])
+        self.assertIsNone(dialog.result)
+        dialog.value.set("10000")
+        dialog.apply()
+        self.assertEqual(dialog.result.kind, "custom")
+        self.assertEqual([p.address for p in dialog.result.parts], [0x8000, 0x10000])
+
+    def test_typed_confirmation_required_and_cancel_allowed(self):
+        dev = engine.Device("COM4", "02:01:02:03:04:05", engine.FLASH_SIZE, engine.TABLE_SHA)
+        _, full = engine.load_firmware()
+        for plan, word in ((Plan("merged", (Part(0, "all.bin", full),)), "重装"),
+                           (Plan("custom", (Part(0x310000, "user.bin", b"data"),)), "写入"),
+                           (Plan("restore", (Part(0, "flash-0x0.bin", full),), dev.mac, dev.capacity), "恢复")):
+            def act(_app, win):
+                widgets = list(descendants(win))
+                entry = next(w for w in widgets if isinstance(w, tk.Entry))
+                button = next(w for w in widgets if isinstance(w, tk.Button) and w["text"] == "确认" + word)
+                self.assertEqual(button["state"], "disabled")
+                entry.insert(0, "确定")
+                self.assertEqual(button["state"], "disabled")
+                entry.delete(0, "end")
+                entry.insert(0, word)
+                self.assertEqual(button["state"], "normal")
+                button.invoke()
+
+            with patch("flasher.editor._show", lambda app, win: win.destroy()):
+                self.assertFalse(editor.confirm(self.ui, plan, dev))
+            with patch("flasher.editor._show", act):
+                self.assertTrue(editor.confirm(self.ui, plan, dev))
+        self.connect.assert_not_called()
+
+    def test_editor_keeps_pending_address_when_switching_rows(self):
+        plan = Plan("custom", (Part(0x310000, "one.bin", b"one"), Part(0x311000, "two.bin", b"two")))
+        dialog = editor.Editor(self.ui, plan)
+        dialog.value.set("0x123")
+        dialog.tree.selection_set("1")
+        self.win.update()
+        self.assertEqual(dialog.tree.selection(), ("0",))
+        self.assertEqual(dialog.value.get(), "0x123")
+        dialog.value.set("0x320000")
+        dialog.tree.selection_set("1")
+        self.win.update()
+        self.assertEqual(dialog.parts[0].address, 0x320000)
+        self.assertEqual(dialog.value.get(), "0x311000")
+        dialog.apply()
+        self.assertEqual(dialog.result.parts[1].address, 0x320000)

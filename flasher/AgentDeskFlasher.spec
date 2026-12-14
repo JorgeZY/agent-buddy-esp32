@@ -34,7 +34,7 @@ version_info = VSVersionInfo(
     ffi=FixedFileInfo(filevers=version, prodvers=version, OS=0x40004, fileType=1),
     kids=[
         StringFileInfo([StringTable('040904B0', [
-            StringStruct('FileDescription', 'Agent Desk USB Flasher for JC4827W543C'),
+            StringStruct('FileDescription', 'Agent Desk USB Flasher for ESP32-S3'),
             StringStruct('ProductName', 'Agent Desk Flasher'),
             StringStruct('OriginalFilename', 'AgentDeskFlasher.exe'),
             StringStruct('FileVersion', engine.VERSION),

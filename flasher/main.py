@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def main():
-    test = sys.argv[1:] == ["--self-test"]
+    test = sys.argv[1:2] == ["--self-test"]
     try:
         if os.name == "nt":
             ctypes.windll.user32.SetProcessDPIAware()
@@ -24,12 +24,18 @@ def main():
             # Exercise the real bundled images, RAM loader, logger and Tk, never a serial port.
             from esptool.cmds import StubFlasher
             from esptool.targets.esp32s3 import ESP32S3ROM
+            from flasher import packages
             from flasher.engine import Job, load_firmware
             from flasher.esplink import Reporter
             load_firmware()
             if not StubFlasher(ESP32S3ROM.__new__(ESP32S3ROM)).text:
                 raise RuntimeError("缺少 ESP32-S3 下载程序")
             ui = App(root, scanner=lambda: [])
+            for path in map(Path, sys.argv[2:]):
+                for plan in packages.load(path):
+                    ui.set_plan(plan, path)
+                    if ui.plan is not plan or ui.busy:
+                        raise RuntimeError("离线固件导入失败")
             reporter = Reporter(Job(lambda *_: None, Path(".")))
             with reporter.progress(1) as progress:
                 progress.update(1)
@@ -38,8 +44,11 @@ def main():
                 raise RuntimeError("启动状态错误")
             root.destroy()
             return 0
-        App(root)
+        ui = App(root)
         root.deiconify()
+        if len(sys.argv) == 2 and Path(sys.argv[1]).suffix.lower() in (".bin", ".zip", ".json"):
+            # Windows supports dropping a file on the EXE. Loading never starts an operation.
+            root.after(50, lambda: ui._file_op(Path(sys.argv[1])))
         root.mainloop()
         return 0
     except Exception as exc:
