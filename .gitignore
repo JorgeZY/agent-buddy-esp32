@@ -1,5 +1,6 @@
 # Python
 bridge/.venv/
+bridge/bin/
 __pycache__/
 .ruff_cache/
 

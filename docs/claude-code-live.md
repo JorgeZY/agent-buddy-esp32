@@ -3,10 +3,11 @@
 多个 Codex 和 Claude Code 会话的状态可显示在 LVGL 桌面预览和 JC4827W543C 上。
 
 ```text
-本机 Codex 会话 ──── codex_desk.py ─┐
-Codex / Claude 钩子 ─ desk_hook.py ─┴─ desk_bridge.py (127.0.0.1:47824)
-                                        ├─ bridge/state/desk-live.json → 桌面预览
-                                        └─ USB 串口 → JC4827W543C
+Claude Code ─ AgentDeskHook.exe ─ Windows 本机命名管道 ─┐
+Codex 钩子 ── desk_hook.py ────── 127.0.0.1:47824 ────┤
+本机 Codex 会话 ── codex_desk.py ──────────────────────┴─ desk_bridge.py
+                                                           ├─ JSON 快照 → 桌面预览
+                                                           └─ USB 串口 → JC4827W543C
 ```
 
 屏幕显示 CLI 会话状态。支持交互的 USB 固件还可以处理 Claude Code 的工具审批和选择题。
@@ -29,7 +30,13 @@ uv venv --python 3.12 .\bridge\.venv
 uv pip install --python .\bridge\.venv\Scripts\python.exe pyserial==3.5
 ```
 
-如果还需要编译和刷写屏幕，先按下文的[构建设备固件](#构建设备固件)准备完整环境，再回来配置钩子。仓库根目录的 `setup.ps1`、`setup.cmd` 用于原版 Agent Buddy。
+要让 Claude 直接运行原生客户端，请在注册钩子前编译 `bridge\bin\AgentDeskHook.exe`。首次运行 `tools\setup-dev.ps1` 会准备 LLVM-MinGW 并构建客户端。已装好开发工具的电脑只需要执行下面的命令。便携包已带客户端，可直接[安装钩子](bridge-windows.md#首次启动)。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-hook.ps1
+```
+
+未构建客户端时，安装器会沿用 Python 入口并启用异步状态钩子。之后补编客户端需重新注册。更换桥接和钩子无需刷写屏幕。仓库根目录的 `setup.ps1`、`setup.cmd` 用于原版 Agent Buddy。
 
 ### 注册用户钩子
 
@@ -73,15 +80,15 @@ uv pip install --python .\bridge\.venv\Scripts\python.exe pyserial==3.5
 
 ### 上下文状态栏
 
-升级后重新执行 `--install-claude-hooks`，再重启 Claude Code。安装器在没有 `statusLine` 时注册一个显示 `Context 41%` 这类文本的命令，已有自定义状态栏会保留。桥接只接收当前会话的哈希标识和 [Claude Code 状态栏](https://code.claude.com/docs/en/statusline)给出的 `context_window.used_percentage`。数值按百分比取整，最多保留最近 12 个有变化的读数。没有有效样本时隐藏入口。只有收到压缩事件及前后的采样，页面才显示这次压缩的差值。这里不推算账号额度。
+升级后重新执行 `--install-claude-hooks`，再重启 Claude Code。安装器在没有 `statusLine` 时注册一个显示 `Context 41%` 这类文本的命令，已有自定义状态栏会保留。原生客户端只转发会话 ID 和 [Claude Code 状态栏](https://code.claude.com/docs/en/statusline)给出的 `context_window.used_percentage`。桥接在内存中对会话 ID 取哈希，用它匹配会话。数值按百分比取整，最多保留最近 12 个有变化的读数。没有有效样本时隐藏入口。只有收到压缩事件及前后的采样，页面才显示这次压缩的差值。这里不推算账号额度。
 
 自定义状态栏若已用 PowerShell 读取原始 JSON，可在现有脚本中加一条转发命令。下面假设 `$json` 保存读入的原文，按实际解压目录和端口替换。脚本继续照常生成自己的状态栏。
 
 ```powershell
-$json | & 'C:\AgentDesk\AgentDeskBridge.exe' hook --agent claude --port 47824 --context-only
+$json | & 'C:\AgentDesk\AgentDeskHook.exe' hook --agent claude --port 47824 --context-only
 ```
 
-源码版把可执行文件和 `hook` 换为虚拟环境中的 Python 和 `bridge/desk_hook.py` 的完整路径。`--context-only` 不输出任何文本。收到重复百分比不会重复采样，单独的状态栏更新也不会创建会话或延长在线时间。
+源码版使用 `bridge\bin\AgentDeskHook.exe` 的完整路径。`--context-only` 不输出任何文本。自动注册的状态栏使用 `--context`，桥接离线时仍在本机显示百分比。收到重复百分比不会重复采样，单独的状态栏更新也不会创建会话或延长在线时间。
 
 ### 像素小队和离席回顾
 
@@ -176,7 +183,9 @@ Codex 的审批通过用户级 `PermissionRequest` 钩子接入。首次在 Code
 
 ## 状态规则
 
-配置使用官方命令钩子的 `command` + `args` 形式直接执行 Python，避免对项目路径做 shell 字符串拼接。`Stop` 对应一次响应结束。状态钩子上报下表中的事件，独立的交互钩子等待设备提交。[官方 Hooks 参考](https://code.claude.com/docs/en/hooks)
+Claude 通过 `command` 和 `args` 直接启动 `AgentDeskHook.exe`。表中所有状态钩子都设置了 `"async": true`，Claude 可继续工作。只有 `PermissionRequest` 匹配五种受支持的审批工具，以及 `PreToolUse` 匹配 `AskUserQuestion` 时，才会额外运行同步的 `--interaction` 钩子。它们等待屏幕提交，未连接设备或无法显示时直接交回终端。[Claude Code 后台钩子](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background)
+
+升级时先退出旧桥接，使用新版桥接重新执行 `--install-claude-hooks` 并重启 Claude Code。安装器会替换旧的 Agent Desk 条目并去重，保留其他钩子和自定义状态栏。原生客户端和新版桥接配套使用。桥接离线时客户端直接退出，不尝试 TCP 连接。重新启动桥接后，下一个事件会自动接入，离线期间的事件不会补发。异步钩子在 `claude -p` 退出时可能被 CLI 取消，最后一条事件不保证送达。
 
 | 事件 | 显示状态 |
 | --- | --- |
@@ -202,7 +211,7 @@ Claude Code CLI 请求普通工具权限时，卡片随 `PermissionRequest` 切�
 - 顶栏显示已接入的会话数。预留空位不会显示为离线卡，也不占计数。筛选后如有隐藏的会话，显示可见数与总数，如「会话4/7」。
 - 顶栏的会话开关显示当前模式。「仅在线」隐藏离线卡和空位，再按状态优先级分页。「全部」恢复查看离线会话及其耗时和命令详情。
 - 同一个 USB 桥接接收各项目的 Codex 和 Claude Code 会话，按会话标识区分。主界面和卡片优先显示保存的会话名称。未命名时显示目录名。
-- 桥接每 0.5 秒原子替换快照。渲染器发现文件时间戳超过 10 秒未更新，会显示连接失效。
+- 桥接约每 0.5 秒原子替换一次 `desk-live.json`。若文件被占用，短暂重试后仍无法写入，桥接会保留上一份完整快照，下一轮再写入最新状态。USB 和 `/status` 继续更新。文件超过 10 秒未更新时，桌面预览会显示连接失效，恢复写入后自动刷新。
 - Claude Code 会话默认 120 秒无事件时显示「实时状态未知」并冻结计时。普通工具从开始到结果之间可能没有事件，桥接会给尚未结束的调用最多 15 分钟的额外观察窗口，从该调用开始计时。并行调用分别匹配，收到结果、批次结束或本轮结束后解除对应的延长。审批和问答仍按原时限处理，明确退出会话会立即离线。可通过 `--event-timeout 120 --tool-timeout 900` 分别设置普通事件和未完成工具的窗口，取两者中较晚的截止时间。`--tool-timeout 0` 可关闭额外等待。Codex 的活动会话仍依据自身日志判断新鲜度。
 - 屏幕在「仅在线」下显示「暂无在线会话」表示没有可显示的在线卡片。可以切回「全部」区分「会话已结束」和「实时状态未知」。若某段预览带有屏幕无法解析的替换字符，桥接只显示工具名。屏幕回报 `LIVE=0` 时会先重发精简状态，收到 `LIVE=1` 后恢复完整详情。查看[桥接诊断](bridge-windows.md#排查连接)可区分事件超时和 USB 数据失效。
 - 计时是已观测到的本轮活动时长，包含等待确认；回复结束、错误、未知或离线时冻结。未观测到本轮起点时显示未知，不能当作 CLI 的精确耗时统计。
@@ -229,7 +238,9 @@ Claude Code CLI 请求普通工具权限时，卡片随 `PermissionRequest` 切�
 
 在设置里打开「Token 用量」可以查看最近 7 天或 30 天的每日与累计用量，并按具体模型筛选。桥接从本地会话日志汇总输入和输出 Token，按日志中的模型 ID 和电脑本地日期归档。无法从日志确认模型的用量归入「未知模型」。默认启动器会读取 Codex 和 Claude Code 的日志。统计包含日志记录的缓存 Token，首次可回填的历史取决于本机保留的日志。
 
-状态钩子和 Codex 适配器筛选可展示字段，再通过本机回环地址发送。预览最多 1536 个 UTF-8 字节，常见令牌、密码和私钥会用 [redacted] 遮盖。本机状态快照只记录筛选后的命令或路径等状态字段。
+Windows 原生钩子会排除提示词、工具输出和日志路径等无关字段，只把本次事件所需的标识、工作目录、工具输入等字段通过本机命名管道交给常驻桥接。桥接校验签名后，在内存中计算匹配用的哈希、过滤预览并按进程启动时间整理短时间内乱序到达的事件。预览最多 1536 个 UTF-8 字节，常见令牌、密码和私钥会用 [redacted] 遮盖。本机状态快照只记录筛选后的命令或路径等状态字段。
+
+桥接在 Claude 用户目录临时创建 `.agent-desk-hook-端口.key`，退出时由 Windows 清理。客户端先校验管道所属进程，交互回执的签名绑定本次请求。请勿分享密钥文件。Codex 和 Python 兼容入口继续使用本机 HTTP，连接等待与审批等待分开计时。
 
 HTTP 服务只绑定 `127.0.0.1:47824`，拒绝带浏览器 Origin 的请求，限制请求大小。`GET /status` 返回同一快照结构，`POST /hook` 接收标准化元数据，`POST /context` 接收匿名会话标识和上下文已用百分比。Claude 交互钩子与桥接使用用户目录中的临时密钥签署请求和回执。选择题内容和审批表单只留在桥接内存，并通过 USB 发给设备。设备提交按一次性请求 ID 回传。
 
@@ -290,6 +301,6 @@ USB 帧单独携带 `interactions`，其中 `remaining_ms` 表示发送时还可
 .\bridge\.venv\Scripts\python.exe -m unittest discover -s bridge -p 'test_*desk*.py' -v
 ```
 
-覆盖完整事件状态流、错误恢复、计时冻结、无事件离线、晚接入时未知计时、三会话身份、敏感字段过滤、原子快照、真实钩子子进程到本地 HTTP、浏览器请求拒绝和桥接断开时静默退出。沙箱环境可能禁止回环连接；应在允许本机回环连接的环境运行 HTTP 测试。
+先构建原生客户端即可一并运行 Windows 命名管道的测试，覆盖异步上报、并发、重连、审批和答题回执。其余测试覆盖事件状态流、计时冻结、会话身份、敏感字段过滤、原子快照、本机 HTTP 请求和桥接断开时的静默退出。请在允许本机回环连接的环境运行 HTTP 测试。
 
 若一直离线，先检查桥接终端是否提示端口占用，再在 Claude 中查看 `/hooks` 是否加载本项目配置。旧版 CLI 若不接受 `args` 或某个事件，请按官方方式更新 CLI。工作区信任确认、组织管理策略或已有钩子设置也可能影响加载。现有会话需要通过启动器重新启动后才会获得本次设置。

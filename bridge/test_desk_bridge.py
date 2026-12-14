@@ -1,5 +1,6 @@
 """Offline hook-to-snapshot tests. No Claude account or CLI is invoked."""
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -16,10 +17,11 @@ import urllib.request
 
 from desk_bridge import (CARD_COUNT, MAX_SESSIONS, USB_CHUNK_BYTES, USB_LINE_BYTES,
                          DeskDevice, DeskServer, DeskStore, codex_approval_settings,
-                         install_user_hooks, settings, user_hooks_configured, write_atomic, write_codex_hooks, usb_json)
+                         hook_arguments, install_user_hooks, main, merge_hook_groups, settings, user_hooks_configured,
+                         write_atomic, write_codex_hooks, usb_json)
 from desk_daily import MAX_TOKEN_COUNT
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
-from desk_hook import interaction_request, sanitize_event
+from desk_hook import CLAUDE_EVENTS, interaction_request, sanitize_event
 from desk_interaction import interaction_mac
 
 
@@ -465,15 +467,42 @@ class DeskStateTests(unittest.TestCase):
         self.clock.value += 2
         self.assertEqual(self.record()["elapsed_seconds"], 2)
 
-    def test_settings_uses_exec_arguments_and_has_no_permission_decisions(self):
+    def test_only_approval_and_question_can_block_claude(self):
         config = settings()
-        self.assertIn("PermissionRequest", config["hooks"])
-        self.assertIn("PostToolBatch", config["hooks"])
-        handler = config["hooks"]["PreToolUse"][0]["hooks"][0]
-        self.assertEqual(handler["command"], str(Path(sys.executable).resolve()))
-        self.assertIn("desk_hook.py", handler["args"][0])
         self.assertNotIn("permissions", config)
-        self.assertNotIn("async", handler)  # preserve CLI event ordering
+        self.assertEqual(set(config["hooks"]), set(CLAUDE_EVENTS))
+        executable, *args = hook_arguments("claude", 47824)
+        sync = []
+        for event, groups in config["hooks"].items():
+            self.assertEqual(groups[0], {"hooks": [{"type": "command", "command": executable, "args": args,
+                                                    "timeout": 2, "async": True}]})
+            for group in groups[1:]:
+                sync.append((event, group["matcher"]))
+                self.assertEqual(group["hooks"], [{"type": "command", "command": executable,
+                                                   "args": [*args, "--interaction"], "timeout": 30}])
+        self.assertCountEqual(sync, [("PermissionRequest", "Bash|PowerShell|Read|Write|Edit"),
+                                     ("PreToolUse", "AskUserQuestion")])
+
+    def test_legacy_python_status_hooks_migrate_without_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "no-native-client.exe"
+            with patch("desk_bridge.native_hook_path", return_value=old):
+                previous = settings(12345)
+            for groups in previous["hooks"].values():
+                handler = groups[0]["hooks"][0]
+                self.assertEqual(handler["command"], str(Path(sys.executable).resolve()))
+                self.assertIn("desk_hook.py", handler["args"][0])
+                del handler["async"]
+                groups.append(groups[0])
+            previous["hooks"]["Stop"][0]["hooks"][0]["async"] = False
+            previous["hooks"]["PermissionRequest"][1]["hooks"][0]["async"] = True
+            custom = {"hooks": [{**previous["hooks"]["Stop"][0]["hooks"][0], "statusMessage": "mine"}]}
+            previous["hooks"]["Stop"].append(custom)
+            expected = settings(12346)
+            self.assertTrue(merge_hook_groups(previous, expected, "fixture"))
+            self.assertFalse(merge_hook_groups(previous, expected, "fixture"))
+            expected["hooks"]["Stop"].append(custom)
+            self.assertEqual(previous, expected)
 
     def test_atomic_file_contract_and_invalid_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -483,6 +512,69 @@ class DeskStateTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
         with self.assertRaises(ValueError): sanitize_event({"hook_event_name": "Stop"})
         with self.assertRaises(ValueError): self.store.handle({"agent": "other"})
+
+    def test_live_snapshot_skips_locked_frames_and_recovers_with_latest_state(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", new_callable=StringIO) as log:
+            path = Path(tmp) / "desk-live.json"
+            self.store.write_live_snapshot(path)
+            original = path.read_bytes()
+            with patch("desk_bridge.os.replace", side_effect=PermissionError("locked")), \
+                 patch("desk_bridge.time.sleep") as sleep:
+                self.event("UserPromptSubmit")
+                frame = self.store.write_live_snapshot(path)
+                self.assertEqual(frame["sessions"][1]["state"], "thinking")
+                self.assertTrue(sleep.called)
+                sleep.reset_mock()
+                self.event("PreToolUse", tool_name="Read")
+                frame = self.store.write_live_snapshot(path)
+                self.assertEqual(frame["sessions"][1]["state"], "working")
+                sleep.assert_not_called()
+                self.assertEqual(self.store.diagnostics()["snapshot"], {"write_failed": True, "write_errors": 2})
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(list(path.parent.glob("*.tmp")), [])
+                self.assertEqual(len(log.getvalue().splitlines()), 1)
+                # Configuration writes must still report failures to the caller.
+                with self.assertRaises(PermissionError):
+                    write_codex_hooks(path.with_name("hooks.json"), 12345)
+            self.event("Stop")
+            current = self.store.write_live_snapshot(path)
+            self.assertEqual(current["sessions"][1]["state"], "done")
+            self.assertEqual(json.loads(path.read_bytes()), current)
+            self.assertEqual(self.store.diagnostics()["snapshot"], {"write_failed": False, "write_errors": 2})
+            self.assertIn("resumed", log.getvalue())
+            self.assertEqual(list(path.parent.glob("*.tmp")), [])
+
+    def test_locked_temp_is_cleaned_after_release_without_touching_other_writers(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", new_callable=StringIO):
+            path = Path(tmp) / "desk-live.json"
+            other = Path(tmp) / "desk-live.json.other.tmp"
+            other.write_bytes(b"untouched")
+            path.write_bytes(b"{}")
+            with patch("desk_bridge.os.replace", side_effect=PermissionError("locked")), \
+                 patch.object(Path, "unlink", side_effect=PermissionError("locked")), \
+                 patch("desk_bridge.time.sleep"):
+                for _ in range(3):
+                    self.store.write_live_snapshot(path)
+                self.assertEqual(path.read_bytes(), b"{}")
+                self.assertEqual(len(list(path.parent.glob("*.tmp"))), 2)
+            self.event("UserPromptSubmit")
+            current = self.store.write_live_snapshot(path)
+            self.assertEqual(json.loads(path.read_bytes()), current)
+            self.assertEqual(list(path.parent.glob("*.tmp")), [other])
+            self.assertEqual(other.read_bytes(), b"untouched")
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_windows_reader_denies_replace_until_closed(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", new_callable=StringIO) as log:
+            path = Path(tmp) / "desk-live.json"
+            path.write_bytes(b"{}")
+            with path.open("rb") as reader:
+                self.store.write_live_snapshot(path)
+                self.assertEqual(reader.read(), b"{}")
+                self.assertIn("WinError", log.getvalue())
+                self.assertEqual(list(path.parent.glob("*.tmp")), [])
+            current = self.store.write_live_snapshot(path)
+            self.assertEqual(json.loads(path.read_bytes()), current)
 
     def test_codex_hook_install_preserves_other_hooks_and_is_idempotent(self):
         existing = {"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "other"}]}]}}
@@ -597,6 +689,7 @@ class DeskHTTPTests(unittest.TestCase):
         with self.opener.open(self.url + "/diagnostics", timeout=2) as response:
             summary = json.load(response)
         self.assertIsNone(summary["usb"])
+        self.assertFalse(summary["native_hooks"])
         self.assertEqual(summary["online"], 0)
         self.assertEqual(len(summary["events"]), 24)
         self.assertNotIn("PRIVATE", json.dumps(summary))
@@ -804,6 +897,25 @@ class DeskHTTPTests(unittest.TestCase):
 
 
 class DeskUSBTests(unittest.TestCase):
+    def test_snapshot_io_failure_does_not_prevent_startup_usb_or_shutdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "desk-live.json"
+            env = {"CLAUDE_CONFIG_DIR": str(Path(tmp) / "claude"), "CODEX_HOME": str(Path(tmp) / "codex")}
+            device = Mock(ready=True)
+            # Ctrl+C on the first USB frame. Shutdown must send one last frame and close.
+            device.publish.side_effect = [KeyboardInterrupt, None]
+            with patch.dict(os.environ, env), patch("desk_bridge.DeskServer"), \
+                 patch("desk_bridge.DeskDevice", return_value=device), \
+                 patch("desk_bridge.AtomicJsonWriter.write", side_effect=OSError("disk full")) as write, \
+                 patch("sys.stderr", new_callable=StringIO) as log, patch("sys.stdout", new_callable=StringIO):
+                result = main(["--serial-port", "mock", "--snapshot", str(path), "--duration", "5"])
+            self.assertEqual(result, 0)
+            self.assertEqual([c.args[0] for c in write.call_args_list], [path, path, path])
+            self.assertEqual([c.args[0] for c in device.publish.call_args_list],
+                             [c.args[1] for c in write.call_args_list[1:]])
+            self.assertEqual(len(log.getvalue().splitlines()), 1)
+            device.close.assert_called_once()
+
     def device(self, status):
         device = DeskDevice("mock port")
         device.link = Mock()

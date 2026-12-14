@@ -132,6 +132,14 @@ class ClaudeInteractionTests(unittest.TestCase):
     def test_codex_interaction_mode_never_enqueues(self):
         self.assertEqual(self.run_hook(self.question(), b"", expect_post=False, agent="codex"), "")
 
+    def test_python_fallback_does_not_use_user_wait_budget_to_connect(self):
+        connection = desk_hook.LoopbackConnection("127.0.0.1", 12345, timeout=desk_hook.INTERACTION_TIMEOUT)
+        with patch.object(connection, "_create_connection") as connect:
+            connection.connect()
+            self.assertEqual(connect.call_args.args[:2], (("127.0.0.1", 12345), desk_hook.CONNECT_TIMEOUT))
+            self.assertLessEqual(desk_hook.CONNECT_TIMEOUT, .05)
+            connect.return_value.settimeout.assert_called_once_with(desk_hook.INTERACTION_TIMEOUT)
+
     def test_missing_key_skips_network_and_only_authentic_bridge_replies_apply(self):
         event = self.approval("Bash", command="git status")
         valid = b'{"action":"allow"}'

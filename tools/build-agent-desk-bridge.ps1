@@ -68,6 +68,7 @@ $entry = Join-Path $projectRoot 'bridge/desk_app.py'
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed to build AgentDeskBridge.exe.' }
 
 $builtBundle = Join-Path $stage 'AgentDeskBridge'
+& (Join-Path $PSScriptRoot 'build-agent-desk-hook.ps1') -OutputDirectory $builtBundle
 $exe = Join-Path $builtBundle 'AgentDeskBridge.exe'
 & $exe --help | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'The frozen executable did not start.' }

@@ -6,9 +6,9 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 ![Agent Desk 桌面模拟器预览](simulator/docs/preview.png)
 
-**Windows 图形刷写工具**　[下载单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/AgentDeskFlasher.exe) 或 [下载含固件和桥接的整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.1/agent-desk-jc4827w543c-windows-x64.zip)。完整解压整合包后双击 `AgentDeskFlasher.exe`。内置 Agent Desk v0.3.0，后续可用「选择固件」直接打开新版 BIN 或发行 ZIP。支持多文件自定义地址、保存方案、备份和恢复。[操作截图与说明](docs/flasher-windows.md)
+**Windows 图形刷写工具**　[下载单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/AgentDeskFlasher.exe) 或 [下载含固件和桥接的整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-jc4827w543c-windows-x64.zip)。完整解压整合包后双击 `AgentDeskFlasher.exe`。内置 Agent Desk v0.3.0，后续可用「选择固件」直接打开新版 BIN 或发行 ZIP。支持多文件自定义地址、保存方案、备份和恢复。[操作截图与说明](docs/flasher-windows.md)
 
-**已有屏幕只更新桥接**　[下载 Windows x64 桥接 v0.4.1](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.1/agent-desk-bridge-windows-x64.zip)。修复部分 Claude 工具执行时「仅在线」显示「暂无在线会话」的问题。关闭旧桥接，完整替换原目录里的 `agent-desk-bridge` 文件夹后启动。无需重刷固件。[复现截图和排查](docs/claude-code-live.md#工具执行时的会话连接)
+**已有屏幕只更新桥接**　[下载 Windows x64 桥接 v0.5.0](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-bridge-windows-x64.zip)。新版在后台上报 Claude 状态，快照文件被占用时 USB 仍会更新。退出旧桥接，完整替换 `agent-desk-bridge` 文件夹。使用 Claude Code 时，即使路径没变，也要在新目录运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。屏幕已运行 v0.3.0 时无需重刷。[升级和排查](docs/bridge-windows.md#主要使用-claude-code-cli)
 
 **换电脑后从 Git 源码运行**　屏幕已运行所需版本时，按[源码桥接步骤](docs/claude-code-live.md#从源码运行桥接)配置新电脑即可。需要更新屏幕时，按[编译和刷写说明](docs/claude-code-live.md#构建设备固件)生成 Agent Desk 镜像。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。
 
@@ -45,7 +45,7 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 准备 Windows x64 电脑、一根 USB 数据线，以及已刷入 **Agent Desk 固件**的 JC4827W543C。电脑上使用已有的 Codex 或 Claude Code。[真机固件说明](docs/claude-code-live.md#jc4827w543c-真机)
 
-1. 下载并完整解压 `agent-desk-bridge-windows-x64.zip`。包内自带运行环境，`AgentDeskBridge.exe` 和 `_internal/` 一起保留。[下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases)
+1. 下载并完整解压 `agent-desk-bridge-windows-x64.zip`。保留 `AgentDeskBridge.exe`、`_internal/` 和包内配套的 `AgentDeskHook.exe`。旧版包可能只有桥接程序和运行环境。[下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases)
 2. 接好 USB，双击 `AgentDeskBridge.exe`。如果只识别到一个 ESP USB 串口，程序会自动选中它。出现端口列表时，选对应端口，或输入 `R` 重新扫描。
 3. 首次安装或升级提示注册用户钩子时，输入 `y`。安装器在没有 Claude 状态栏时添加上下文比例，已有状态栏会原样保留。[自定义状态栏接入](docs/claude-code-live.md#上下文状态栏) 重启 Claude Code 后，在任意项目打开会话即可收到事件。要在屏幕上看 Codex 审批提示，在桌面版 **Settings → Hooks** 或 CLI 的 `/hooks` 审阅并信任钩子。
 4. 使用时让桥接窗口保持打开。出现 `Agent Desk USB connected on COM…` 表示设备已经回应桥接。退出用 `Ctrl+C`。
@@ -60,9 +60,10 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 ```mermaid
 flowchart LR
-    Claude["Claude Code 会话事件"] --> Hook["用户钩子"]
-    Approval["Codex 审批事件"] --> Hook
-    Hook -->|本机 HTTP| Bridge["Agent Desk bridge"]
+    Claude["Claude Code 会话事件"] --> Native["AgentDeskHook.exe"]
+    Native -->|本机命名管道| Bridge["Agent Desk bridge"]
+    Approval["Codex 审批事件"] --> Hook["Codex 钩子"]
+    Hook -->|本机 HTTP| Bridge
     Logs["Codex 本机会话日志"] --> Bridge
     Bridge -->|USB 串口| Device["JC4827W543C"]
     Bridge -->|JSON 快照| Sim["桌面模拟器"]
@@ -70,7 +71,9 @@ flowchart LR
 
 Claude Code 的钩子合并到 `~/.claude/settings.json`，Codex 审批钩子合并到 `~/.codex/hooks.json`。安装会保留其他钩子，首次改写已有文件时生成 `*.agent-desk.bak`。这是用户级配置，注册一次即可覆盖该用户的各个本地项目。钩子记录了 EXE 的绝对路径，移动解压目录后请重新注册一次。[钩子配置说明](docs/claude-code-live.md#windows-首次接入)
 
-平常的 Codex 进度从本机会话日志获取。钩子把筛选后的状态和工具调用预览发到 `127.0.0.1:47824`。桥接用哈希后的会话标识区分会话，从本机的标题记录读取会话名称。工具调用预览经过截断和脱敏。便携版快照默认保存在 `%LOCALAPPDATA%\AgentDesk\desk-live.json`。[数据字段和脱敏范围](docs/claude-code-live.md#数据与范围)
+新版 Windows 桥接使用原生客户端在后台上报 Claude 状态，只有支持的工具审批和选择题会同步等待用户操作。桥接离线时客户端直接退出。升级后运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。
+
+平常的 Codex 进度从本机会话日志获取。Codex 钩子和 Python 兼容入口使用 `127.0.0.1:47824`。桥接用哈希后的会话标识区分会话，从本机的标题记录读取会话名称。工具调用预览经过截断和脱敏。便携版快照默认保存在 `%LOCALAPPDATA%\AgentDesk\desk-live.json`。[数据字段和脱敏范围](docs/claude-code-live.md#数据与范围)
 
 ## 常见问题
 

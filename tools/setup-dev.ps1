@@ -55,4 +55,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not install Python dependencies and buil
 & cmake --version
 & ninja --version
 & $env:CC --version
+& (Join-Path $PSScriptRoot 'build-agent-desk-hook.ps1') -Compiler $env:CC
 Write-Host 'Environment ready. Run: .\simulator\scripts\run.ps1'

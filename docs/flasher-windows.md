@@ -1,12 +1,12 @@
 # Agent Desk Windows 刷写工具
 
-**v0.4.0 支持自己选固件。** 保存一份 [AgentDeskFlasher.exe](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/AgentDeskFlasher.exe) 即可离线使用。后续发布兼容的 ESP32-S3 固件时，只需要下载固件包。新文件不会替换内置的 Agent Desk v0.3.0。
+**v0.4.0 支持自己选固件。** 保存一份 [AgentDeskFlasher.exe](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/AgentDeskFlasher.exe) 即可离线使用。后续发布兼容的 ESP32-S3 固件时，只需要下载固件包。新文件不会替换内置的 Agent Desk v0.3.0。
 
-- [单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/AgentDeskFlasher.exe) 适合已有桥接和自己编译固件的电脑。启动时会将运行库解压到临时目录。
-- [Windows x64 整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/agent-desk-jc4827w543c-windows-x64.zip) 包含工具、JC4827W543C 固件和桥接。完整解压，保留 `_internal`，双击根目录的 `AgentDeskFlasher.exe`。
-- [独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/agent-desk-jc4827w543c-firmware.zip) 可以直接在「选择固件」中打开。仅更换电脑时，已有 v0.3.0 的屏幕可以直接配置[桥接程序](bridge-windows.md)。
+- [单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/AgentDeskFlasher.exe) 适合已有桥接和自己编译固件的电脑。启动时会将运行库解压到临时目录。
+- [Windows x64 整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-jc4827w543c-windows-x64.zip) 包含工具、JC4827W543C 固件和桥接。完整解压，保留 `_internal`，双击根目录的 `AgentDeskFlasher.exe`。
+- [独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-jc4827w543c-firmware.zip) 可以直接在「选择固件」中打开。仅更换电脑时，已有 v0.3.0 的屏幕可以直接配置[桥接程序](bridge-windows.md)。
 
-两个版本都无需另装 Python、Arduino IDE 或 Flash Download Tool。EXE 未做代码签名。公司电脑上请遵守软件和外设管理要求，遇到拦截请让 IT 根据[哈希值](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/SHA256SUMS.txt)和源码核对。以下截图使用模拟端口和示例数据。
+两个版本都无需另装 Python、Arduino IDE 或 Flash Download Tool。EXE 未做代码签名。公司电脑上请遵守软件和外设管理要求，遇到拦截请让 IT 根据[哈希值](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/SHA256SUMS.txt)和源码核对。以下截图使用模拟端口和示例数据。
 
 ![选择外部应用后，先核对端口、地址和设备](images/agent-desk-flasher.png)
 

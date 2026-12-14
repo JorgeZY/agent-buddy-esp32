@@ -6,9 +6,9 @@ Agent Desk is a small desk display for Codex and Claude Code. A local Windows br
 
 ![Agent Desk desktop simulator preview](simulator/docs/preview.png)
 
-**Windows USB flasher**　[Download the standalone EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.0/AgentDeskFlasher.exe) or [get the x64 bundle with firmware and bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.1/agent-desk-jc4827w543c-windows-x64.zip). Extract the bundle before launching `AgentDeskFlasher.exe`. Use **选择固件** to open an ESP32-S3 BIN or an Agent Desk release ZIP, or use the embedded v0.3.0 images. Save custom address maps as portable ZIPs or reusable JSON files. Select the port, click **检测设备** and review the plan before flashing. [Screenshots, backup and recovery](docs/flasher-windows.md)
+**Windows USB flasher**　[Download the standalone EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/AgentDeskFlasher.exe) or [get the x64 bundle with firmware and bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-jc4827w543c-windows-x64.zip). Extract the bundle before launching `AgentDeskFlasher.exe`. Use **选择固件** to open an ESP32-S3 BIN or an Agent Desk release ZIP, or use the embedded v0.3.0 images. Save custom address maps as portable ZIPs or reusable JSON files. Select the port, click **检测设备** and review the plan before flashing. [Screenshots, backup and recovery](docs/flasher-windows.md)
 
-**Bridge update for existing displays**　[Download the Windows x64 bridge v0.4.1](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.4.1/agent-desk-bridge-windows-x64.zip). This fixes cases where the online-only view lost an active Claude tool. Close the bridge, replace the entire `agent-desk-bridge` folder at the same path and launch it again. No firmware update is needed. [Screenshots and troubleshooting](docs/claude-code-live.md#工具执行时的会话连接)
+**Bridge update for existing displays**　[Download the Windows x64 bridge v0.5.0](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.0/agent-desk-bridge-windows-x64.zip). Claude status updates run in the background. USB updates continue when the snapshot file is locked. Close the old bridge and replace the entire `agent-desk-bridge` folder. If you use Claude Code, run `.\AgentDeskBridge.exe --install-claude-hooks` in the new folder and restart Claude Code, even if the path is unchanged. Displays running v0.3.0 need no firmware update. [Upgrade and troubleshooting](docs/bridge-windows.md#主要使用-claude-code-cli)
 
 **Running from a fresh clone on Windows**　If the display already has the firmware you need, follow the [source bridge setup](docs/claude-code-live.md#从源码运行桥接). To update the display, [build the Agent Desk firmware](docs/claude-code-live.md#构建设备固件). The checked-in `firmware/app.bin` belongs to the original Agent Buddy.
 
@@ -45,7 +45,7 @@ On a USB device with touch replies, **审批** and **回答** open the current r
 
 You need a Windows x64 computer, a USB data cable, and a JC4827W543C running **Agent Desk firmware**. Use your existing Codex or Claude Code installation on the computer. [Device setup](docs/claude-code-live.md#jc4827w543c-真机)
 
-1. Download and fully extract `agent-desk-bridge-windows-x64.zip`. The runtime is bundled, so keep `AgentDeskBridge.exe` and `_internal/` together. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases)
+1. Download and fully extract `agent-desk-bridge-windows-x64.zip`. Keep `AgentDeskBridge.exe`, `_internal/`, and the bundled `AgentDeskHook.exe` together. Older packages may only include the bridge and runtime. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases)
 2. Connect the device over USB and double-click `AgentDeskBridge.exe`. The bridge selects a single recognized ESP USB serial device automatically. If it shows a list, select the port or enter `R` to rescan.
 3. Enter `y` when prompted to install or refresh the user hooks. Setup adds a context percentage if Claude has no configured status line. Existing status lines are preserved. [Forward context from a custom status line](docs/claude-code-live.md#上下文状态栏) Restart Claude Code, then open a session in any project to send events. To see Codex approval prompts, review and trust the hooks in desktop **Settings → Hooks** or CLI `/hooks`.
 4. Keep the bridge window open. `Agent Desk USB connected on COM…` confirms that the device answered the bridge. Press `Ctrl+C` to exit.
@@ -60,9 +60,10 @@ To select a port explicitly, run the command below from the extracted folder and
 
 ```mermaid
 flowchart LR
-    Claude["Claude Code session events"] --> Hook["User hooks"]
-    Approval["Codex approval events"] --> Hook
-    Hook -->|Local HTTP| Bridge["Agent Desk bridge"]
+    Claude["Claude Code session events"] --> Native["AgentDeskHook.exe"]
+    Native -->|Local named pipe| Bridge["Agent Desk bridge"]
+    Approval["Codex approval events"] --> Hook["Codex hooks"]
+    Hook -->|Local HTTP| Bridge
     Logs["Local Codex session logs"] --> Bridge
     Bridge -->|USB serial| Device["JC4827W543C"]
     Bridge -->|JSON snapshot| Sim["Desktop simulator"]
@@ -70,7 +71,9 @@ flowchart LR
 
 Claude Code hooks are merged into `~/.claude/settings.json`. Codex approval hooks are merged into `~/.codex/hooks.json`. Setup preserves other hooks and creates a `*.agent-desk.bak` backup the first time it changes an existing file. The user-level setup covers that user's local projects. Hooks store the executable's absolute path, so register them again if you move the extracted folder. [Hook configuration](docs/claude-code-live.md#windows-首次接入)
 
-Regular Codex activity comes from local session logs. Hooks send filtered status and tool-call previews to `127.0.0.1:47824`. The bridge uses hashed session identifiers, reads session names from locally saved titles, and limits and redacts tool-call previews. The portable bridge writes its snapshot to `%LOCALAPPDATA%\AgentDesk\desk-live.json` by default. [Snapshot fields and redaction](docs/claude-code-live.md#数据与范围)
+The Windows native client reports Claude status in the background. Only supported tool approvals and multiple-choice questions wait for a response. When the bridge is offline, the client exits immediately. After upgrading, run `.\AgentDeskBridge.exe --install-claude-hooks` and restart Claude Code.
+
+Regular Codex activity comes from local session logs. Codex hooks and the Python fallback use `127.0.0.1:47824`. The bridge uses hashed session identifiers, reads session names from locally saved titles, and limits and redacts tool-call previews. The portable bridge writes its snapshot to `%LOCALAPPDATA%\AgentDesk\desk-live.json` by default. [Snapshot fields and redaction](docs/claude-code-live.md#数据与范围)
 
 ## Troubleshooting
 

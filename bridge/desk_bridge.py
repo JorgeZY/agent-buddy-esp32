@@ -217,28 +217,43 @@ def status_frame(snapshot):
     return result
 
 
+class AtomicJsonWriter:
+    """One writer per output stream. Only discard our own unfinished file."""
+    def __init__(self):
+        self._temp = None
+
+    def _discard_temp(self):
+        if self._temp is not None:
+            self._temp.unlink(missing_ok=True)
+            self._temp = None
+
+    def write(self, path, value, *, retry=True):
+        # Windows can lock the temporary file itself. Finish its cleanup before
+        # creating another so a long lock cannot leave a new file every 500 ms.
+        self._discard_temp()
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             prefix=path.name + ".", suffix=".tmp", delete=False) as stream:
+                self._temp = Path(stream.name)
+                stream.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+            # A reader may briefly deny replacement while its handle is open.
+            for attempt in range(10):
+                try:
+                    os.replace(self._temp, path)
+                    self._temp = None
+                    return
+                except PermissionError:
+                    if not retry or attempt == 9:
+                        raise
+                    time.sleep(.01)
+        finally:
+            self._discard_temp()
+
+
 def write_atomic(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=path.name + ".", suffix=".tmp", delete=False) as stream:
-            temp = Path(stream.name)
-            stream.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-        # Windows readers may briefly deny replacement while their fopen handle
-        # is alive. Keep the previous complete snapshot until a retry succeeds.
-        for attempt in range(10):
-            try:
-                os.replace(temp, path)
-                break
-            except PermissionError:
-                if attempt == 9:
-                    raise
-                time.sleep(.01)
-    finally:
-        if temp:
-            temp.unlink(missing_ok=True)
+    AtomicJsonWriter().write(path, value)
 
 
 def empty_slot(index):
@@ -262,6 +277,9 @@ class DeskStore:
         self.daily = DailyCompletions(daily_path)
         self.history_ready = history_ready
         self.completion_storage_failed = False
+        self._snapshot_writer = AtomicJsonWriter()
+        self.snapshot_write_failed = False
+        self.snapshot_write_errors = 0
         self.early_context = {}
         self.link_events = deque(maxlen=24)
 
@@ -273,6 +291,7 @@ class DeskStore:
         with self.lock:
             now = self.clock()
             return {"online": sum(1 for s in self.slots if s and s["connected"]),
+                    "snapshot": {"write_failed": self.snapshot_write_failed, "write_errors": self.snapshot_write_errors},
                     "events": [{"seconds_ago": int(max(0, now - at)), "reason": reason,
                                 "agent": agent, "state": state}
                                for at, reason, agent, state in self.link_events]}
@@ -567,6 +586,31 @@ class DeskStore:
                     print("Could not save Agent Desk daily activity history", file=sys.stderr, flush=True)
                 self.completion_storage_failed = True
 
+    def write_live_snapshot(self, path):
+        """Return the current USB frame even if the desktop snapshot is locked."""
+        snapshot = self.snapshot()
+        # Only the main loop writes this file. Keep disk I/O outside the store
+        # lock. During a persistent failure retry once per new frame, without
+        # delaying USB or replaying an old snapshot after the file is released.
+        try:
+            self._snapshot_writer.write(path, snapshot, retry=not self.snapshot_write_failed)
+        except OSError as error:
+            with self.lock:
+                first_failure = not self.snapshot_write_failed
+                self.snapshot_write_failed = True
+                self.snapshot_write_errors += 1
+            if first_failure:
+                code = getattr(error, "winerror", None)
+                reason = f"WinError {code}" if code else error.strerror or type(error).__name__
+                print(f"Agent Desk: could not write live snapshot ({reason}).",
+                      file=sys.stderr, flush=True)
+        else:
+            if self.snapshot_write_failed:
+                with self.lock:
+                    self.snapshot_write_failed = False
+                print("Agent Desk: live snapshot writes resumed.", file=sys.stderr, flush=True)
+        return snapshot
+
     def snapshot(self, epoch_ms=None):
         records = []
         epoch_ms = epoch_ms if epoch_ms is not None else time.time_ns() // 1000000
@@ -626,7 +670,24 @@ class DeskServer(ThreadingHTTPServer):
         self.store = store
         self.device = device
         self.interaction_key = None
+        self.native = None
         super().__init__(address, DeskHandler)
+
+    def start_native(self):
+        if os.name == "nt" and self.native is None:
+            from desk_native import NativeHooks
+            self.native = NativeHooks(self, claude_config_dir())
+
+    def observe_hook(self, payload):
+        self.store.handle(payload)
+        if self.device:
+            self.device.interactions.observe(payload)
+
+    def server_close(self):
+        if self.native is not None:
+            self.native.close()
+            self.native = None
+        super().server_close()
 
 
 class DeskHandler(BaseHTTPRequestHandler):
@@ -661,15 +722,11 @@ class DeskHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(n)
             if len(raw) != n:
                 raise ValueError("partial")
-            device = self.server.device
             if self.path == "/context":
                 self.server.store.observe_context(json.loads(raw))
                 self.reply(204)
             elif self.path == "/hook":
-                payload = json.loads(raw)
-                self.server.store.handle(payload)
-                if device:
-                    device.interactions.observe(payload)
+                self.server.observe_hook(json.loads(raw))
                 self.reply(204)
             else:
                 self.handle_interaction(raw)
@@ -713,6 +770,7 @@ class DeskHandler(BaseHTTPRequestHandler):
         elif self.path == "/diagnostics":
             value = self.server.store.diagnostics()
             value["usb"] = self.server.device.diagnostics() if self.server.device else None
+            value["native_hooks"] = bool(self.server.native and self.server.native.listener.is_alive())
         elif self.path == "/device":
             value = self.server.device.status() if self.server.device else None
         else:
@@ -723,7 +781,16 @@ class DeskHandler(BaseHTTPRequestHandler):
         pass
 
 
+def native_hook_path():
+    directory = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else HERE / "bin"
+    return directory / "AgentDeskHook.exe"
+
+
 def hook_arguments(agent, port):
+    if agent == "claude" and os.name == "nt" and native_hook_path().is_file():
+        # Keep the portable bridge's argv so moved and upgraded installations
+        # can replace their managed hooks without identifying them by directory.
+        return [str(native_hook_path()), "hook", "--agent", agent, "--port", str(port)]
     entry = "hook" if getattr(sys, "frozen", False) else str(HERE / "desk_hook.py")
     return [str(Path(sys.executable).resolve()), entry, "--agent", agent, "--port", str(port)]
 
@@ -748,10 +815,11 @@ def context_command(args):
 
 
 def settings(port=47824):
-    # Claude runs the executable with a separate argument list.
+    # Async stdout cannot make a decision. Only the two matching interaction
+    # handlers can block Claude and must never inherit the async flag.
     executable, *args = hook_arguments("claude", port)
-    handler = {"type": "command", "command": executable, "args": args, "timeout": 2}
-    hooks = {event: [{"hooks": [handler.copy()]}] for event in CLAUDE_EVENTS}
+    handler = {"type": "command", "command": executable, "args": args}
+    hooks = {event: [{"hooks": [{**handler, "async": True, "timeout": 2}]}] for event in CLAUDE_EVENTS}
     interaction = {**handler, "args": [*args, "--interaction"], "timeout": 30}
     hooks["PermissionRequest"].append({"matcher": "|".join(APPROVAL_TOOLS), "hooks": [interaction.copy()]})
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [interaction.copy()]})
@@ -799,7 +867,12 @@ def matches_registration(candidate, generated):
     if not isinstance(handlers, list) or len(handlers) != 1 or not isinstance(handlers[0], dict):
         return False
     previous, current = handlers[0], generated["hooks"][0]
-    if (previous.keys() != current.keys() or previous["type"] != current["type"]
+    # Claude registrations may predate async or explicitly set it to false.
+    # Still require our exact matcher, timeout, executable and argument list.
+    optional = {"async"} if "args" in current else set()
+    if (previous.keys() - optional != current.keys() - optional
+            or not isinstance(previous.get("async", False), bool)
+            or previous["type"] != current["type"]
             or previous["timeout"] != current["timeout"]):
         return False
     args = registration_arguments(previous)
@@ -813,7 +886,8 @@ def matches_registration(candidate, generated):
     if not executable.is_absolute():
         return False
     if args[1] == "hook":
-        return executable.name.casefold() == "agentdeskbridge.exe"
+        return (executable.name.casefold() == "agentdeskbridge.exe" or
+                (agent == "claude" and executable.name.casefold() == "agentdeskhook.exe"))
     return entry.is_absolute() and entry.parent.name == "bridge" and entry.name == "desk_hook.py"
 
 
@@ -1111,7 +1185,11 @@ def main(argv=None):
     except OSError:
         print(f"Cannot listen on 127.0.0.1:{args.port}; another bridge may already be running.", file=sys.stderr)
         return 1
-    write_atomic(args.snapshot, store.snapshot())
+    store.write_live_snapshot(args.snapshot)
+    try:
+        server.start_native()
+    except OSError as error:
+        print(f"Claude Code native hooks unavailable: {error}", file=sys.stderr, flush=True)
     if device:
         try:
             key = secrets.token_bytes(32)
@@ -1157,8 +1235,7 @@ def main(argv=None):
         while not child or child.poll() is None:
             if args.duration and time.monotonic() - start >= args.duration:
                 break
-            snapshot = store.snapshot()
-            write_atomic(args.snapshot, snapshot)
+            snapshot = store.write_live_snapshot(args.snapshot)
             store.flush_completions()
             if device:
                 device.publish(snapshot)
@@ -1181,8 +1258,7 @@ def main(argv=None):
         server.server_close()
         store.disconnect()
         store.flush_completions()
-        snapshot = store.snapshot()
-        write_atomic(args.snapshot, snapshot)
+        snapshot = store.write_live_snapshot(args.snapshot)
         if device:
             if device.ready:
                 device.publish(snapshot)

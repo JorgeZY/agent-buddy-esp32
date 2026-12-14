@@ -6,6 +6,7 @@ Failure is intentionally a silent success so the display cannot block the CLI.
 import argparse
 import hashlib
 import hmac
+import http.client
 import json
 import ntpath
 import posixpath
@@ -20,6 +21,7 @@ from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
 from desk_interaction import interaction_mac, read_interaction_key
 
 MAX_INPUT = 1024 * 1024
+CONNECT_TIMEOUT = .04
 MAX_INTERACTION_REPLY = 1024
 INTERACTION_TIMEOUT = 28
 INTERACTION_SHELLS = {"Bash", "PowerShell"}
@@ -274,6 +276,27 @@ class NoInteractionRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class LoopbackConnection(http.client.HTTPConnection):
+    """The Python fallback only needs a long timeout after a successful connect."""
+    def connect(self):
+        read_timeout = self.timeout
+        self.timeout = CONNECT_TIMEOUT
+        try:
+            super().connect()
+        finally:
+            self.timeout = read_timeout
+        self.sock.settimeout(read_timeout)
+
+
+class LoopbackHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(LoopbackConnection, req)
+
+
+def local_opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoInteractionRedirect(), LoopbackHandler())
+
+
 def relay_interaction(event, port):
     key = read_interaction_key(port)
     if not isinstance(key, bytes) or len(key) != 32:
@@ -286,8 +309,7 @@ def relay_interaction(event, port):
     post = urllib.request.Request(f"http://127.0.0.1:{port}/interaction",
                                   data=body, headers={"Content-Type": "application/json", "X-Agent-Desk-Nonce": nonce,
                                                       "X-Agent-Desk-MAC": interaction_mac(key, "request", nonce, body)})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoInteractionRedirect())
-    with opener.open(post, timeout=INTERACTION_TIMEOUT) as response:
+    with local_opener().open(post, timeout=INTERACTION_TIMEOUT) as response:
         if response.status != 200:
             return
         raw = response.read(MAX_INTERACTION_REPLY + 1)
@@ -345,8 +367,7 @@ def main(argv=None):
                                      data=json.dumps(event, ensure_ascii=False).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
         # Never send localhost metadata through an environment-configured proxy.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoInteractionRedirect())
-        with opener.open(req, timeout=.15 if context else .4) as response:
+        with local_opener().open(req, timeout=.15 if context else .4) as response:
             response.read(1024)
     except Exception:
         pass
