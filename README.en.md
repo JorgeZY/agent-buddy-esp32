@@ -6,6 +6,8 @@ Agent Desk is a small desk display for Codex and Claude Code. A local Windows br
 
 ![Agent Desk desktop simulator preview](simulator/docs/preview.png)
 
+**Windows USB flasher**　[Download the Windows x64 bundle](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.3.1/agent-desk-jc4827w543c-windows-x64.zip). Extract it, stop any serial monitors and the bridge, then open `AgentDeskFlasher.exe`. Select the display port and click **检测设备** (detect), then **备份并升级** (back up and upgrade). The flasher includes firmware v0.3.0 and verifies the result by reading it back. [Usage and troubleshooting](docs/flasher-windows.md)
+
 **Running from a fresh clone on Windows**　If the display already has the firmware you need, follow the [source bridge setup](docs/claude-code-live.md#从源码运行桥接). To update the display, [build the Agent Desk firmware](docs/claude-code-live.md#构建设备固件). The checked-in `firmware/app.bin` belongs to the original Agent Buddy.
 
 ## Read the display

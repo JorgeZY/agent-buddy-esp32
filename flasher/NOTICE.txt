@@ -1,0 +1,19 @@
+Agent Desk Flasher
+
+Original project sources are available under the repository's MIT license.
+The Windows flasher executable combines them with esptool and is distributed
+under GNU GPL version 3 or later. See COPYING. This does not change the license
+of the independent device firmware, the bridge or the rest of the repository.
+
+esptool 5.6.0
+Copyright 2014-2025 Fredrik Ahlberg, Angus Gratton, Espressif Systems
+(Shanghai) CO LTD, and other contributors. GPL-2.0-or-later.
+https://github.com/espressif/esptool
+
+Corresponding source, build instructions and dependency versions are provided
+with this release. See the flasher source archive and the flasher/ directory.
+https://github.com/JorgeZY/agent-buddy-esp32/releases
+
+The portable distribution contains third-party notices in _internal/licenses.
+The single executable contains the same notices in its packaged data.
+There is no warranty. The tool is not affiliated with or endorsed by Espressif.

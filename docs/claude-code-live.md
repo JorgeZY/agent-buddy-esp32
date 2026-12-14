@@ -134,6 +134,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-dev
 
 ### 选择刷写文件
 
+在 Windows 上也可以直接使用[图形化刷写工具](flasher-windows.md)。它内置发行版固件，支持只读检测、升级前备份和写后回读校验。
+
 确认编译成功后，从 `.tools/arduino/desk-binaries/` 选一个文件。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。刷写前关闭占用目标 COM 口的桥接程序和串口监视器，备份需要保留的数据。
 
 | JC4827W543C 使用场景 | 文件 | 起始地址 |
