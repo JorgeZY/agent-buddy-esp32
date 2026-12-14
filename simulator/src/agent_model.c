@@ -1,5 +1,6 @@
 #include "agent_model.h"
 #include "utf8.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -10,6 +11,32 @@ static const char *const short_titles[] = {"思考", "执行", "待确认", "已
 const char *agent_provider_name(agent_kind_t agent)
 {
     return agent == AGENT_CODEX ? "Codex" : agent == AGENT_CLAUDE ? "Claude Code" : "Unknown";
+}
+
+const char *agent_session_label(const agent_session_t *session)
+{
+    return session->session_name[0] ? session->session_name : session->project;
+}
+
+void agent_format_compact_tokens(char out[27], uint64_t total, const char *suffixes)
+{
+    uint64_t unit = 1000;
+    if (total < unit) {
+        snprintf(out, 27, "%" PRIu64, total);
+        return;
+    }
+    /* Switch units when rounding would produce 1,000 of the current unit. */
+    while (suffixes[1] && total >= unit * 1000 - unit / 20) {
+        ++suffixes;
+        unit *= 1000;
+    }
+    uint64_t tenth = unit / 10;
+    uint64_t rounded = total / tenth + (total % tenth >= tenth / 2);
+    unsigned decimal = (unsigned)(rounded % 10);
+    if (decimal)
+        snprintf(out, 27, "%" PRIu64 ".%u%c", rounded / 10, decimal, *suffixes);
+    else
+        snprintf(out, 27, "%" PRIu64 "%c", rounded / 10, *suffixes);
 }
 
 bool agent_provider_parse(const char *name, agent_kind_t *agent)

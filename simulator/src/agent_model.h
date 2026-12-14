@@ -49,8 +49,10 @@ typedef struct {
 } agent_worker_t;
 
 typedef struct {
+    /* Nonzero tokens selects a trend relative to peak, never window usage. */
+    uint32_t tokens, peak;
     uint8_t samples[AGENT_CONTEXT_SAMPLES], count, before, after;
-    bool compacting, has_before, has_after;
+    bool compacting : 1, has_before : 1, has_after : 1;
 } agent_context_t;
 
 typedef struct {
@@ -148,6 +150,7 @@ static inline size_t agent_model_session_count(const agent_model_t *model)
 }
 
 const char *agent_provider_name(agent_kind_t agent);
+const char *agent_session_label(const agent_session_t *session);
 bool agent_provider_parse(const char *name, agent_kind_t *agent);
 const char *agent_state_name(agent_state_t state);
 const char *agent_state_title(agent_state_t state);
@@ -158,4 +161,5 @@ uint64_t agent_session_elapsed(const agent_session_t *session, uint64_t now_ms);
 void agent_session_transition(agent_session_t *session, agent_state_t state,
                               const char *action, const char *detail, uint64_t now_ms);
 void agent_format_elapsed(char *out, size_t capacity, const agent_session_t *session, uint64_t now_ms);
+void agent_format_compact_tokens(char out[27], uint64_t total, const char *suffixes);
 #endif

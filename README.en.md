@@ -12,6 +12,8 @@ Agent Desk is a small desk display for Codex and Claude Code. A local Windows br
 
 **Running from a fresh clone on Windows**　If the display already has the firmware you need, follow the [source bridge setup](docs/claude-code-live.md#从源码运行桥接). To update the display, [build the Agent Desk firmware](docs/claude-code-live.md#构建设备固件). The checked-in `firmware/app.bin` belongs to the original Agent Buddy.
 
+**v0.5.1 development build**　The new UI and automatic away mode require the matching [device firmware](docs/claude-code-live.md#构建设备固件). Codex context tracking requires the updated bridge. Claude context estimates work with an unchanged `statusline.js`. To see the same percentage as Claude, [forward it from your script](docs/claude-code-live.md#上下文状态栏). The downloads above still point to Windows v0.5.0.
+
 ## Read the display
 
 - **Select a session.** Each page shows up to three session cards. Multiple sessions in the same project get separate cards. Tap a card to switch the main panel, then swipe across the cards or use the header arrows to change pages. The bridge retains up to 30 session records.
@@ -26,18 +28,22 @@ Swipe left or right on the main panel to cycle through sessions across pages. Sw
 | Current session | Context and compaction |
 | --- | --- |
 | ![Claude dashboard](simulator/docs/claude-dashboard.png) | ![Recent context percentages](simulator/docs/claude-usage.png) |
-| **Pixel team** | **Session skyline** |
-| ![Agent tools and return states](simulator/docs/claude-squad.png) | ![Claude and Codex windows](simulator/docs/session-night.png) |
+| **Pixel team** | **Session street view** |
+| ![Agent tools and return states](simulator/docs/claude-squad.png) | ![Claude and Codex windows](simulator/docs/session-morning.png) |
 | **Away** | **While you were away** |
 | ![Elapsed time and live counts](simulator/docs/desk-away.png) | ![Review grouped by terminal](simulator/docs/desk-review.png) |
 
-Tap the character marked **小队** to inspect up to eight Claude subagents. **上下文** shows the CLI's context percentage and changes across compaction. Open **设置 → 夜景** and tap a lit window to select its terminal. Choose **设置 → 离席** before stepping away. Tap **我回来了** to review pending requests, unresolved errors and completed turns. Selecting a row never approves a request. **设置 → 回顾** reopens the review until you tap **完成**.
+Tap the character marked **小队** to inspect up to eight Claude subagents. Tap the **上下文** progress bar to see usage history. With only a Claude log, the device divides the latest input count, including cache reads and writes, by `1m` tokens. Tap `200k` in the detail view to change that estimate. The device remembers your choice. The detail view labels estimates with **估算**. A percentage reported by Claude’s status line takes priority. Codex estimates use the window size in its own log.
+
+**设置 → 街景** changes with local time. [Morning, noon, afternoon and night](docs/使用手册.md#会话街景) start at 06:00, 11:00, 14:00 and 18:00. Each window shows the session name or, if unnamed, the project. Tap a lit window to switch sessions.
+
+Select **设置 → 离席** to start a manual absence and **我回来了** to review it. For automatic detection, calibrate an LD2450 in **设置 → 雷达**. After a confirmed occupant leaves, a tracked exit takes about 5 seconds and a sustained loss of the target takes about 15 seconds. Returning to the seat opens the review. An empty seat at startup or a disconnected sensor cannot start an absence. **设置 → 回顾** reopens the review until you tap **完成**.
 
 | Tool results and durations | Files written this turn |
 | --- | --- |
 | ![Results matched to tool calls](simulator/docs/claude-tools.png) | ![Recent file writes](simulator/docs/claude-files.png) |
 
-Tap **详情** or **工具记录** to see tool results and any reported durations. **改动文件** shows up to five distinct paths from successful Claude Code writes this turn. When one session is visible, use the shortcut at the lower left. Tap **今日用量** or **TODAY** on the dashboard to open the 7-day or 30-day usage chart.
+Tap **详情** for the latest call. **工具记录** lists the last five Claude Code calls with results and reported durations. Tap a row to open just that call. **改动文件** shows up to five distinct paths from successful Claude Code writes this turn. When one session is visible, use the shortcut at the lower left. Tap **今日用量** or **TODAY** on the dashboard to open the 7-day or 30-day usage chart.
 
 On a USB device with touch replies, **审批** and **回答** open the current request. **待处理** opens the queue. Use the original terminal for free text, unsupported requests and Codex approvals. [Claude Code setup and interaction](docs/claude-code-live.md#claude-code-待处理)
 
@@ -47,7 +53,7 @@ You need a Windows x64 computer, a USB data cable, and a JC4827W543C running **A
 
 1. Download and fully extract `agent-desk-bridge-windows-x64.zip`. Keep `AgentDeskBridge.exe`, `_internal/`, and the bundled `AgentDeskHook.exe` together. Older packages may only include the bridge and runtime. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases)
 2. Connect the device over USB and double-click `AgentDeskBridge.exe`. The bridge selects a single recognized ESP USB serial device automatically. If it shows a list, select the port or enter `R` to rescan.
-3. Enter `y` when prompted to install or refresh the user hooks. Setup adds a context percentage if Claude has no configured status line. Existing status lines are preserved. [Forward context from a custom status line](docs/claude-code-live.md#上下文状态栏) Restart Claude Code, then open a session in any project to send events. To see Codex approval prompts, review and trust the hooks in desktop **Settings → Hooks** or CLI `/hooks`.
+3. Enter `y` when prompted to install or refresh the user hooks. Setup preserves custom status lines and leaves an empty status line unset. Restart Claude Code, then open a session in any project to send events. To see Codex approval prompts, review and trust the hooks in desktop **Settings → Hooks** or CLI `/hooks`.
 4. Keep the bridge window open. `Agent Desk USB connected on COM…` confirms that the device answered the bridge. Press `Ctrl+C` to exit.
 
 To select a port explicitly, run the command below from the extracted folder and replace `COM5` with the port shown in Windows Device Manager. On first use, you can run `--install-user-hooks` separately to register the hooks. Changing COM ports only requires a bridge restart. [Portable bridge guide](docs/bridge-windows.md)

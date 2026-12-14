@@ -1,4 +1,4 @@
-"""Bounded, in-memory Claude team and context state, scoped to a single terminal."""
+"""Bounded, in-memory context history and Claude teams, scoped to a single terminal."""
 from collections import OrderedDict, deque
 import math
 import re
@@ -17,9 +17,8 @@ def percentage(number):
     return int(number + .5)
 
 
-class ClaudeStudio:
+class ContextHistory:
     def __init__(self):
-        self.members = OrderedDict()
         self.samples = deque(maxlen=SAMPLE_LIMIT)
         self.compacting = False
         self.before = None
@@ -36,6 +35,69 @@ class ClaudeStudio:
         if not self.samples or self.samples[-1] != value:
             self.samples.append(value)
 
+    def mark_compaction(self):
+        self.before = self.samples[-1] if self.samples else None
+        self.after = self.post_sample = None
+
+    def snapshot(self):
+        if not self.samples and not self.compacting:
+            return None
+        context = {"samples": list(self.samples), "compacting": self.compacting}
+        if self.before is not None:
+            context["before"] = self.before
+            if self.after is not None:
+                context["after"] = self.after
+        return context
+
+    def restore_rollout(self, value):
+        # A follower may replay a whole rollout on its first poll. Accept only
+        # bounded percentages from /hook, never arbitrary JSON from the log.
+        if not isinstance(value, dict):
+            return
+        samples = value.get("samples")
+        if not isinstance(samples, list) or len(samples) > SAMPLE_LIMIT:
+            return
+        before, after = value.get("before"), value.get("after")
+        values = samples + [n for n in (before, after) if n is not None]
+        if any(type(n) is not int or not 0 <= n <= 100 for n in values):
+            return
+        self.samples = deque(samples, maxlen=SAMPLE_LIMIT)
+        self.before, self.after = before, after if before is not None else None
+
+
+class ClaudeStudio(ContextHistory):
+    def __init__(self):
+        super().__init__()
+        self.members = OrderedDict()
+        self.log_samples = OrderedDict()
+
+    def sample(self, value):
+        # The status line knows the CLI's actual denominator. Never mix its
+        # percentages with a trend scaled to recent input counts.
+        self.log_samples.clear()
+        super().sample(value)
+
+    def observe_inputs(self, update):
+        if self.samples or self.compacting or self.post_sample is not None:
+            return
+        if update.boundary:
+            self.log_samples.clear()
+        for key, tokens in update.samples:
+            self.log_samples[key] = tokens
+            if len(self.log_samples) > SAMPLE_LIMIT:
+                self.log_samples.popitem(last=False)
+
+    def snapshot(self):
+        if not self.log_samples:
+            return super().snapshot()
+        values = list(self.log_samples.values())
+        peak = max(values)
+        # A single bounded hex string avoids a cJSON allocation for each
+        # point on the panel. These are heights, not window percentages.
+        heights = bytes((n * 100 + peak // 2) // peak for n in values)
+        return {"tokens": values[-1], "peak": peak, "compacting": self.compacting,
+                "trend_hex": heights.hex()}
+
     def observe(self, event, now):
         name = event["hook_event_name"]
         if name == "UserPromptSubmit":
@@ -50,10 +112,10 @@ class ClaudeStudio:
                     member["background"] = True
         elif name == "PreCompact":
             self.compacting = True
-            self.before = self.samples[-1] if self.samples else None
-            self.after = self.post_sample = None
+            self.mark_compaction()
         elif name == "PostCompact" or (name == "SessionStart" and event.get("source") == "compact"):
             self.compacting = False
+            self.log_samples.clear()
             if self.post_sample is not None and self.post_sample != self.before:
                 self.sample(self.post_sample)
             self.post_sample = None
@@ -93,7 +155,10 @@ class ClaudeStudio:
         elif name in ("PostToolUse", "PostToolUseFailure"):
             if use and member["use"] and member["use"] != use:
                 return False
+            if not member["use"]:
+                member.update(tool=tool, preview=preview.encode()[:160].decode("utf-8", "ignore"))
             member.update(state="error" if name.endswith("Failure") else "thinking")
+            member["use"] = ""
         elif name == "PostToolBatch":
             member.update(state="thinking")
         else:
@@ -103,12 +168,7 @@ class ClaudeStudio:
     def display(self, record, now):
         if not record["connected"]:
             return
-        if self.samples or self.compacting:
-            context = {"samples": list(self.samples), "compacting": self.compacting}
-            if self.before is not None:
-                context["before"] = self.before
-                if self.after is not None:
-                    context["after"] = self.after
+        if context := self.snapshot():
             record["context"] = context
         if not self.members:
             return

@@ -57,7 +57,7 @@ static unsigned check_frame(lv_display_t *display, agent_ui_t *ui, lv_obj_t *spr
     unsigned changed = pixels;
     bool clock = agent_ui_clock_visible(ui) || agent_ui_page(ui) != DESK_HOME;
     CHECK(lv_obj_has_flag(sprite, LV_OBJ_FLAG_HIDDEN) == clock);
-    if (!clock) {
+    if (!clock && !agent_ui_settings_visible(ui)) {
         const agent_session_t *s = &model.sessions[model.selected];
         agent_pixel_render_themed(full_sprite, s->agent, s->state, now / 180, agent_ui_get_theme(ui));
         CHECK(!memcmp(full_sprite, lv_canvas_get_buf(sprite), sizeof(full_sprite)));
@@ -71,6 +71,35 @@ static unsigned check_frame(lv_display_t *display, agent_ui_t *ui, lv_obj_t *spr
     }
     ++checked_frames;
     return changed;
+}
+
+/* Sample the ten four-pixel cells on the hero card, skipping their two-pixel
+ * gaps. This also catches an omitted custom draw or a stale partial refresh. */
+static void check_meter(lv_display_t *display, agent_ui_t *ui, lv_obj_t *sprite, uint64_t now)
+{
+    agent_context_t *context = &model.sessions[0].context;
+    agent_context_t saved = *context;
+    const uint16_t *row = panel + 54 * WIDTH + 329;
+    uint16_t track = row[57];
+    static const struct { uint8_t percent, filled; } cases[] = {
+        {25, 10}, {0, 0}, {1, 1}, {38, 15}, {75, 30}, {90, 36}, {99, 39}, {100, 40}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        context->samples[context->count - 1] = cases[i].percent;
+        CHECK(check_frame(display, ui, sprite, now) < WIDTH * 48);
+        for (int x = 0; x < 40; ++x)
+            CHECK((row[x / 4 * 6 + x % 4] != track) == (x < cases[i].filled));
+    }
+    *context = (agent_context_t){.tokens = 70200, .peak = 70200, .count = 1, .samples = {100}};
+    check_frame(display, ui, sprite, now);
+    CHECK(row[2] != track && row[3] == track);
+    CHECK(!check_frame(display, ui, sprite, now));
+    agent_ui_set_log_window(ui, 200000);
+    CHECK(check_frame(display, ui, sprite, now) < WIDTH * 48);
+    CHECK(row[19] != track && row[20] == track);
+    agent_ui_set_log_window(ui, 1000000);
+    *context = saved;
+    check_frame(display, ui, sprite, now);
 }
 
 static lv_indev_data_t point;
@@ -158,11 +187,62 @@ static bool no_reply(void *ctx, const char *id, const char *action, const uint8_
     return false;
 }
 
+static void check_settings_panel(lv_display_t *display, agent_ui_t *ui, lv_obj_t *sprite,
+                                 lv_indev_t *pointer, uint64_t now)
+{
+    struct tm time = {.tm_year = 126, .tm_mon = 11, .tm_mday = 14, .tm_hour = 10, .tm_min = 58};
+    agent_ui_set_clock_time(ui, &time);
+    tap(pointer, 450, 19);
+    CHECK(agent_ui_settings_visible(ui));
+    check_frame(display, ui, sprite, now);
+    CHECK(!check_frame(display, ui, sprite, now));
+    uint16_t morning = panel[66 * WIDTH + 198];
+    time.tm_sec = 30;
+    agent_ui_set_clock_time(ui, &time);
+    CHECK(!check_frame(display, ui, sprite, now));
+    time.tm_min = 59;
+    agent_ui_set_clock_time(ui, &time);
+    unsigned minute = check_frame(display, ui, sprite, now);
+    CHECK(minute && minute < WIDTH * HEIGHT / 6);
+    time.tm_min = 0;
+    time.tm_hour = 11;
+    agent_ui_set_clock_time(ui, &time);
+    unsigned phase = check_frame(display, ui, sprite, now);
+    CHECK(phase > minute && phase < WIDTH * HEIGHT / 3 && panel[66 * WIDTH + 198] != morning);
+    agent_radar_point_t point1 = {20, 830};
+    agent_ui_radar_sample(ui, AGENT_RADAR_SEATED, &point1, 1);
+    unsigned radar = check_frame(display, ui, sprite, now);
+    CHECK(radar && radar < minute);
+    point1.x = 30;
+    agent_ui_radar_sample(ui, AGENT_RADAR_SEATED, &point1, 1);
+    CHECK(!check_frame(display, ui, sprite, now));
+    tap(pointer, 75, 175);
+    check_frame(display, ui, sprite, now);
+    CHECK(!check_frame(display, ui, sprite, now));
+    time.tm_hour = 15;
+    agent_ui_set_clock_time(ui, &time);
+    agent_ui_radar_sample(ui, AGENT_RADAR_OFFLINE, NULL, 0);
+    CHECK(!check_frame(display, ui, sprite, now));
+    for (int i = 1; i <= AGENT_THEME_COUNT; ++i) {
+        int index = i % AGENT_THEME_COUNT;
+        tap(pointer, 69 + 114 * index, 115);
+        CHECK(agent_ui_get_theme(ui) == (agent_theme_id_t)index);
+        check_frame(display, ui, sprite, now);
+    }
+    tap(pointer, 421, 22);
+    CHECK(agent_ui_settings_visible(ui));
+    check_frame(display, ui, sprite, now);
+    tap(pointer, 421, 22);
+    CHECK(!agent_ui_settings_visible(ui));
+    check_frame(display, ui, sprite, now);
+    printf("Settings refresh: minute %u pixels, phase %u, radar status %u\n", minute, phase, radar);
+}
+
 static void check_review_paging(lv_display_t *display, agent_ui_t *ui, lv_obj_t *sprite,
                                 lv_indev_t *pointer, uint64_t now)
 {
     tap(pointer, 450, 19);
-    tap(pointer, 350, 26);
+    tap(pointer, 392, 95);
     CHECK(agent_ui_page(ui) == DESK_AWAY);
     agent_ui_set_interaction_callback(ui, no_reply, NULL);
     model.session_count = 30;
@@ -230,6 +310,9 @@ static void check_views(lv_display_t *display, agent_ui_t *ui, lv_obj_t *sprite,
     unsigned team = 0, city = 0;
     agent_ui_set_theme(ui, AGENT_THEME_DEFAULT);
     check_frame(display, ui, sprite, now);
+    check_meter(display, ui, sprite, now);
+    check_settings_panel(display, ui, sprite, pointer, now);
+    agent_ui_set_clock_time(ui, &time);
     tap(pointer, 64, 94);
     CHECK(agent_ui_page(ui) == DESK_TEAM);
     check_frame(display, ui, sprite, now);
@@ -251,9 +334,42 @@ static void check_views(lv_display_t *display, agent_ui_t *ui, lv_obj_t *sprite,
     tap(pointer, 430, 24);
     check_frame(display, ui, sprite, now);
     tap(pointer, 450, 19);
-    tap(pointer, 290, 25);
+    tap(pointer, 240, 96);
     CHECK(agent_ui_page(ui) == DESK_CITY);
     check_frame(display, ui, sprite, now);
+    /* The footer is custom-drawn. Compare actual RGB565 output for a rename
+     * and for a project-only change, including duplicate-title suffixes. */
+    uint16_t footer[WIDTH * 32];
+    uint16_t *names = panel + WIDTH * 240;
+    memcpy(footer, names, sizeof(footer));
+    strcpy(s->session_name, "Street QA");
+    check_frame(display, ui, sprite, now);
+    CHECK(memcmp(footer, names, sizeof(footer)));
+    memcpy(footer, names, sizeof(footer));
+    strcpy(s->project, "another-project");
+    check_frame(display, ui, sprite, now);
+    CHECK(!memcmp(footer, names, sizeof(footer)));
+    strcpy(model.sessions[1].session_name, "Codex review");
+    check_frame(display, ui, sprite, now);
+    CHECK(memcmp(footer, names, sizeof(footer)));
+    memcpy(footer, names, sizeof(footer));
+    strcpy(model.sessions[1].project, "another-project");
+    check_frame(display, ui, sprite, now);
+    CHECK(!memcmp(footer, names, sizeof(footer)));
+    /* Only the third window was renamed. The first must now show its suffix. */
+    model.sessions[2].agent = s->agent;
+    strcpy(model.sessions[2].session_name, "Street QA");
+    check_frame(display, ui, sprite, now);
+    bool first_changed = false;
+    for (size_t y = 0; y < 32; ++y)
+        if (memcmp(footer + WIDTH * y, names + WIDTH * y, WIDTH / 3 * sizeof(*names))) first_changed = true;
+    CHECK(first_changed);
+    model.sessions[2].session_name[0] = 0;
+    check_frame(display, ui, sprite, now);
+    CHECK(!memcmp(footer, names, sizeof(footer)));
+    s->session_name[0] = 0;
+    check_frame(display, ui, sprite, now);
+    CHECK(memcmp(footer, names, sizeof(footer)));
     for (int i = 0; i < 30; ++i) {
         now += 360;
         if (i == 11) {
@@ -262,11 +378,61 @@ static void check_views(lv_display_t *display, agent_ui_t *ui, lv_obj_t *sprite,
         }
         city += check_frame(display, ui, sprite, now);
     }
+    /* A new sky is a full scene change. Every ordinary minute, including
+     * midnight, must compose identically from the small clock invalidation. */
+    const int starts[] = {6, 11, 14, 18};
+    uint16_t sky[4];
+    time.tm_mday = 14;
+    time.tm_hour = time.tm_min = 0;
+    agent_ui_set_clock_time(ui, &time);
+    CHECK(check_frame(display, ui, sprite, now) < WIDTH * HEIGHT / 4);
+    uint16_t midnight = panel[2 * WIDTH + 2];
+    for (int i = 0; i < 4; ++i) {
+        time.tm_hour = starts[i] - 1;
+        time.tm_min = 59;
+        agent_ui_set_clock_time(ui, &time);
+        CHECK(check_frame(display, ui, sprite, now) < WIDTH * HEIGHT / 4);
+        time.tm_hour = starts[i];
+        time.tm_min = 0;
+        agent_ui_set_clock_time(ui, &time);
+        CHECK(check_frame(display, ui, sprite, now) >= WIDTH * HEIGHT);
+        CHECK(agent_ui_page(ui) == DESK_CITY);
+        sky[i] = panel[2 * WIDTH + 2];
+        for (int j = 0; j < i; ++j) CHECK(sky[i] != sky[j]);
+        CHECK(!check_frame(display, ui, sprite, now));
+        time.tm_min = 1;
+        agent_ui_set_clock_time(ui, &time);
+        CHECK(check_frame(display, ui, sprite, now) < WIDTH * HEIGHT / 4);
+        /* Exercise sprite changes on all four backgrounds, without a
+         * settings change, a clock tick, or a full scene invalidation. */
+        unsigned animated = 0;
+        for (int frame = 0; frame < 8; ++frame) {
+            now += 360;
+            unsigned dirty = check_frame(display, ui, sprite, now);
+            CHECK(dirty < WIDTH * HEIGHT / 4 && panel[2 * WIDTH + 2] == sky[i]);
+            animated += dirty;
+        }
+        CHECK(animated > 0);
+    }
+    CHECK(sky[3] == midnight);
+    agent_ui_set_clock_time(ui, NULL);
+    check_frame(display, ui, sprite, now);
+    CHECK(panel[2 * WIDTH + 2] == midnight);
+    time.tm_hour = 12;
+    agent_ui_set_clock_time(ui, &time);
+    check_frame(display, ui, sprite, now);
+    CHECK(panel[2 * WIDTH + 2] == sky[1]);
+    time.tm_hour = 23;
+    time.tm_min = 59;
+    time.tm_mday = 13;
+    agent_ui_set_clock_time(ui, &time);
+    check_frame(display, ui, sprite, now);
+    CHECK(panel[2 * WIDTH + 2] == midnight);
     tap(pointer, 82, 162);
     CHECK(agent_ui_page(ui) == DESK_HOME);
     check_frame(display, ui, sprite, now);
     tap(pointer, 450, 19);
-    tap(pointer, 350, 26);
+    tap(pointer, 392, 95);
     CHECK(agent_ui_page(ui) == DESK_AWAY);
     check_frame(display, ui, sprite, now);
     check_away_alignment();

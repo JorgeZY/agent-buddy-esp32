@@ -28,20 +28,26 @@ class NativeRegistrationTests(unittest.TestCase):
             hook.touch()
             with patch.object(sys, "executable", str(old)):
                 original = desk_bridge.settings()
+                self.assertNotIn("statusLine", original)
+                def companion(port):
+                    args = desk_bridge.hook_arguments("claude", port)
+                    return {"type": "command", "command": desk_bridge.context_command([*args, "--context"])}
+                original["statusLine"] = companion(47824)
                 for groups in original["hooks"].values():
                     del groups[0]["hooks"][0]["async"]
             with patch.object(sys, "executable", str(new)):
                 updated = desk_bridge.settings(23456)
                 self.assertTrue(desk_bridge.merge_hook_groups(original, updated, "test"))
-                self.assertEqual(original, updated)
-                self.assertIn("AgentDeskHook.exe", updated["statusLine"]["command"])
+                self.assertEqual(original, dict(updated, statusLine=companion(23456)))
+                self.assertFalse(desk_bridge.merge_hook_groups(original, updated, "test"))
+                self.assertIn("AgentDeskHook.exe", original["statusLine"]["command"])
                 for groups in original["hooks"].values():
                     for group in groups:
                         self.assertEqual(group["hooks"][0]["command"], str(hook))
                 self.assertEqual(desk_bridge.hook_arguments("codex", 23456)[0], str(new))
             with patch.object(sys, "executable", str(old)):
                 self.assertTrue(desk_bridge.merge_hook_groups(original, desk_bridge.settings(), "test"))
-                self.assertEqual(original, desk_bridge.settings())
+                self.assertEqual(original, dict(desk_bridge.settings(), statusLine=companion(47824)))
 
 
 @unittest.skipUnless(os.name == "nt" and desk_bridge.native_hook_path().is_file(),

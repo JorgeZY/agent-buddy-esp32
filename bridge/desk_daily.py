@@ -9,6 +9,7 @@ import re
 import time
 
 from desk_hook import opaque_id
+from claude_log import ClaudeLogUpdate, open_transcript
 
 
 PROVIDERS = ("codex", "claude")
@@ -239,6 +240,7 @@ class CompletionTail:
         self.agent = agent
         self.session_id = session_id
         self.file_id = None
+        self.observed_size = 0
         self.offset = 0
         self.skip = False
         self.interactive = False
@@ -268,7 +270,8 @@ class CompletionTail:
             if (self.interactive and kind == "event_msg"
                     and payload.get("type") in ("task_complete", "turn_completed")):
                 return payload.get("turn_id")
-        elif row.get("isSidechain") is not True and row.get("sessionId") == self.session_id:
+        elif (row.get("isSidechain") is not True and not row.get("agentId") and not row.get("parent_tool_use_id")
+              and row.get("sessionId") == self.session_id):
             message = row.get("message")
             if not isinstance(message, dict):
                 return None
@@ -391,17 +394,30 @@ class CompletionTail:
                 explicit = model_id(usage.get("model")) or model_id(payload.get("model"))
                 self.last_codex_response = count, stamp, explicit or self.turn_models.get(turn, "")
 
-    def poll(self, path, start_ms, stopped, *, observe_usage=None, usage_start_ms=None, count_completion=True):
+    def changed(self, st):
+        # A writer may refresh mtime just by closing the file. Don't replay a
+        # large append-only log or repeatedly reopen its unfinished last line.
+        return self.file_id != (st.st_dev, st.st_ino) or self.observed_size != st.st_size
+
+    def poll(self, path, start_ms, stopped, *, observe_usage=None, usage_start_ms=None,
+             count_completion=True, live=None):
         if usage_start_ms is None:
             usage_start_ms = start_ms
-        with path.open("rb") as stream:
+        with open_transcript(path) as stream:
             st = os.fstat(stream.fileno())
             identity = (st.st_dev, st.st_ino)
-            if identity != self.file_id or st.st_size < self.offset:
+            if identity != self.file_id or st.st_size < self.observed_size:
+                if self.file_id is not None and live is not None:
+                    live.boundary = True
                 self.__init__(self.agent, self.session_id)
                 self.file_id = identity
             stream.seek(self.offset)
-            while not stopped.is_set() and (line := stream.readline(MAX_RECORD + 1)):
+            # Stop at the size seen on entry, even if the CLI keeps appending.
+            # A partial line stays at its original offset until its size changes.
+            while not stopped.is_set() and self.offset < st.st_size:
+                line = stream.readline(min(MAX_RECORD + 1, st.st_size - self.offset))
+                if not line:
+                    break
                 self.skip |= len(line) > MAX_RECORD
                 if not line.endswith(b"\n") and not self.skip:
                     break
@@ -413,14 +429,16 @@ class CompletionTail:
                         except (ValueError, RecursionError):
                             row = None
                             turn = None
-                        if observe_usage is not None and isinstance(row, dict):
+                        if (observe_usage is not None or live is not None) and isinstance(row, dict):
                             if self.agent == "codex":
                                 usage = self.read_codex_usage(row)
                             else:
                                 response = claude_token_usage(row)
                                 stamp = timestamp_ms(row.get("timestamp")) if response else None
                                 usage = (response[0], stamp, response[1], response[2]) if stamp is not None else None
-                            if usage is not None and usage[1] >= usage_start_ms:
+                                if live is not None and count_completion and row.get("sessionId") == self.session_id:
+                                    live.observe(row, self.prompt, response)
+                            if observe_usage is not None and usage is not None and usage[1] >= usage_start_ms:
                                 observe_usage(*usage)
                         if isinstance(turn, str) and 0 < len(turn) <= 4096:
                             completed_ms = timestamp_ms(row.get("timestamp"))
@@ -428,10 +446,11 @@ class CompletionTail:
                                 yield self.agent, self.agent + "-" + opaque_id(self.session_id), opaque_id(turn), completed_ms
                     self.skip = False
                 self.offset = stream.tell()
+            self.observed_size = st.st_size
 
 
 def follow_completions(codex_root, claude_root, publish, ready, stopped, *,
-                       observe_usage=None, codex_archive=None):
+                       observe_usage=None, codex_archive=None, claude_targets=None, publish_claude=None):
     sources = [("codex", codex_root, "**/rollout-*.jsonl", True),
                ("claude", claude_root, "*/*.jsonl", True)]
     if observe_usage is not None:
@@ -447,6 +466,10 @@ def follow_completions(codex_root, claude_root, publish, ready, stopped, *,
         for agent, root, pattern, completions in sources:
             if root is None:
                 continue
+            # No new polling timer, file open or parse for context. Capture
+            # live cards after any long Codex backfill, before this scan.
+            targets = (claude_targets() if agent == "claude" and completions
+                       and claude_targets and publish_claude else {})
             for path in root.glob(pattern):
                 if stopped.is_set():
                     return
@@ -467,9 +490,17 @@ def follow_completions(codex_root, claude_root, publish, ready, stopped, *,
                     tail = tails.get(path)
                     if tail is None:
                         tail = tails[path] = CompletionTail(agent, session_id)
-                    if tail.file_id != (stat.st_dev, stat.st_ino) or tail.offset != stat.st_size:
-                        publish(tail.poll(path, start_ms, stopped, observe_usage=observe_usage, usage_start_ms=earliest_ms,
-                                          count_completion=count_completion))
+                    if not tail.changed(stat):
+                        continue
+                    live = None
+                    if targets and agent == "claude" and count_completion and path.stem == session_id:
+                        sid = "claude-" + opaque_id(session_id)
+                        if sid in targets:
+                            live = ClaudeLogUpdate(targets[sid])
+                    publish(tail.poll(path, start_ms, stopped, observe_usage=observe_usage, usage_start_ms=earliest_ms,
+                                      count_completion=count_completion, live=live))
+                    if live is not None and (live.samples or live.tools or live.boundary):
+                        publish_claude(sid, live)
                 except OSError:
                     continue
         if initial:

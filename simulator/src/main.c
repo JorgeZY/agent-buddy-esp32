@@ -2,6 +2,7 @@
 #include "demo_source.h"
 #include "live_source.h"
 #include "platform.h"
+#include "radar_demo.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,8 @@ typedef struct {
     const char *live_path;
     char live_error[512];
     agent_ui_t *ui;
+    ld2450_t radar;
+    bool radar_demo, seated;
 } application_t;
 static uint64_t tick_origin;
 static uint32_t tick_ms(void) { return (uint32_t)(agent_platform_now_ms() - tick_origin); }
@@ -48,6 +51,10 @@ static void poll_live(application_t *app, uint64_t now)
 static void keyboard(int key, void *context)
 {
     application_t *app = context;
+    if (key == 'r' && app->radar_demo) {
+        app->seated = !app->seated;
+        return;
+    }
     if (agent_ui_clock_visible(app->ui)) return;
     uint64_t now = agent_platform_now_ms();
     if (!app->live_path && key >= '1' && key <= '7')
@@ -55,7 +62,7 @@ static void keyboard(int key, void *context)
     else if (!app->live_path && key == ' ') demo_source_play(&app->source, !app->source.playing, now);
     else if (key == 'c') agent_ui_enter_clock(app->ui);
     else if (key == 27) {
-        if (agent_ui_settings_visible(app->ui)) agent_ui_settings(app->ui, false);
+        if (agent_ui_settings_visible(app->ui)) agent_ui_settings_back(app->ui);
         else agent_ui_details(app->ui, false);
     } else if (key == 'd' && !agent_ui_settings_visible(app->ui)) {
         agent_ui_details(app->ui, !agent_ui_details_visible(app->ui));
@@ -65,13 +72,24 @@ static void keyboard(int key, void *context)
 static void usage(const char *name)
 {
     printf("Usage: %s [--scale 1|2] [--auto] [--state STATE] [--session N]\n"
-           "       [--headless] [--snapshot FILE.ppm] [--details | --settings] [--duration SECONDS]\n"
+           "       [--headless] [--snapshot FILE.ppm] [--duration SECONDS]\n"
+           "       [--details | --settings | --street-time HH:MM]\n"
            "       [--fixture FILE.json | --live-file SNAPSHOT.json]\n"
-           "       [--theme default|orange|tabby|panda]\n"
+           "       [--theme default|orange|tabby|panda] [--radar-demo]\n"
            "       [--animation-frame N] (headless demo snapshot only)\n"
            "States (keys 1-7): thinking working waiting done error idle offline\n"
            "Space plays or pauses the demo. D toggles details. C opens the clock.\n"
-           "Esc closes settings or details.\n", name);
+           "R toggles the seat target with --radar-demo. Esc closes settings or details.\n", name);
+}
+
+static bool parse_street_time(const char *text, int *minute)
+{
+    if (strlen(text) != 5 || text[2] != ':' || strspn(text, "0123456789") != 2 ||
+        strspn(text + 3, "0123456789") != 2) return false;
+    int h = atoi(text), m = atoi(text + 3);
+    if (h > 23 || m > 59) return false;
+    *minute = h * 60 + m;
+    return true;
 }
 
 static bool parse_theme(const char *text, agent_theme_id_t *theme)
@@ -106,7 +124,8 @@ int main(int argc, char **argv)
     bool headless = false, autoplay = false, details = false, settings = false;
     bool override_state = false, override_theme = false;
     unsigned long scale = 2, duration = 0, session = 1, animation_frame = 0;
-    bool fixed_animation = false;
+    bool fixed_animation = false, radar_demo = false;
+    int street_time = -1;
     const char *snapshot = NULL, *fixture = AGENT_DEFAULT_FIXTURE, *live_path = NULL;
     bool custom_fixture = false;
     agent_state_t state = AGENT_WORKING;
@@ -116,8 +135,10 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) { usage(argv[0]); return 0; }
         if (!strcmp(arg, "--headless")) headless = true;
         else if (!strcmp(arg, "--auto")) autoplay = true;
+        else if (!strcmp(arg, "--radar-demo")) radar_demo = true;
         else if (!strcmp(arg, "--details")) details = true;
         else if (!strcmp(arg, "--settings")) settings = true;
+        else if (i + 1 < argc && !strcmp(arg, "--street-time") && parse_street_time(argv[i+1], &street_time)) ++i;
         else if (i + 1 < argc && !strcmp(arg, "--theme") && parse_theme(argv[i+1], &theme)) {
             override_theme = true; ++i;
         }
@@ -137,8 +158,8 @@ int main(int argc, char **argv)
     if (headless && !snapshot && !duration) {
         fprintf(stderr, "--headless needs --snapshot FILE.ppm or --duration SECONDS\n"); return 2;
     }
-    if (details && settings) {
-        fprintf(stderr, "--details and --settings cannot be combined\n"); return 2;
+    if ((details && settings) || (street_time >= 0 && (details || settings))) {
+        fprintf(stderr, "Choose only one of --details, --settings and --street-time\n"); return 2;
     }
     if (live_path && (custom_fixture || autoplay || override_state)) {
         fprintf(stderr, "--live-file cannot be combined with demo fixture/state/auto options\n"); return 2;
@@ -148,6 +169,8 @@ int main(int argc, char **argv)
     }
     /* The session and interaction buffers live for the entire process. */
     static application_t app;
+    app.radar_demo = radar_demo;
+    app.seated = true;
     char error[512];
     tick_origin = agent_platform_now_ms();
     app.live_path = live_path;
@@ -178,11 +201,23 @@ int main(int argc, char **argv)
     unsigned idle_seconds = agent_ui_idle_seconds(app.ui);
     agent_ui_details(app.ui, details);
     agent_ui_settings(app.ui, settings);
+    if (street_time >= 0) {
+        time_t current = time(NULL);
+        const struct tm *today = current == (time_t)-1 ? NULL : localtime(&current);
+        if (today) {
+            struct tm preview = *today;
+            preview.tm_hour = street_time / 60;
+            preview.tm_min = street_time % 60;
+            agent_ui_set_clock_time(app.ui, &preview);
+        }
+        agent_ui_open_street(app.ui);
+    }
     printf("LVGL %d.%d.%d | %dx%d | %s | Codex + Claude | JC4827W543C target\n", LVGL_VERSION_MAJOR,
         LVGL_VERSION_MINOR, LVGL_VERSION_PATCH, AGENT_WIDTH, AGENT_HEIGHT,
         live_path ? "live CLI events" : "demo");
     fflush(stdout);
     uint64_t started = agent_platform_now_ms(), next_ui = 0, next_metrics = started + 30000;
+    uint64_t next_radar = 0;
     time_t clock_second = (time_t)-1;
     do {
         bool running = agent_platform_poll(platform, keyboard, &app);
@@ -201,9 +236,14 @@ int main(int argc, char **argv)
         if (live_path)
             poll_live(&app, now);
         else demo_source_tick(&app.source, &app.model, now);
+        if (app.radar_demo && now >= next_radar) {
+            radar_demo_frame(app.ui, &app.radar, app.seated, now);
+            next_radar = now + 100;
+        }
         if (now >= next_ui) {
             time_t local_second = time(NULL);
-            if (local_second != clock_second) {
+            if (street_time >= 0 && agent_ui_page(app.ui) != DESK_CITY) street_time = -1;
+            if (street_time < 0 && local_second != clock_second) {
                 clock_second = local_second;
                 agent_ui_set_clock_time(app.ui, local_second == (time_t)-1 ? NULL : localtime(&local_second));
             }

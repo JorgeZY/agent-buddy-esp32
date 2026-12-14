@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(agent_buddy_simulator VERSION 0.1.0 LANGUAGES C CXX ASM)
+project(agent_buddy_simulator VERSION 0.5.1 LANGUAGES C CXX ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -39,6 +39,8 @@ add_library(agent_model STATIC src/agent_model.c src/demo_source.c src/live_sour
 target_include_directories(agent_model PUBLIC src)
 target_include_directories(agent_model PRIVATE "${cjson_SOURCE_DIR}")
 target_link_libraries(agent_model PRIVATE cjson)
+add_library(agent_radar STATIC ../agent_desk_device/ld2450.c)
+target_include_directories(agent_radar PUBLIC src ../agent_desk_device)
 add_library(agent_ui STATIC src/agent_ui.c src/desk_review.c src/desk_views.c src/agent_theme.c src/pixel_animation.c
   fonts/agent_font_12.c fonts/agent_font_16.c fonts/agent_font_24.c fonts/agent_session_cjk_16.c fonts/agent_pixel.c)
 target_include_directories(agent_ui PUBLIC src)
@@ -48,7 +50,7 @@ if(NOT MSVC)
 endif()
 
 add_executable(agent-buddy-sim src/main.c src/platform.c)
-target_link_libraries(agent-buddy-sim PRIVATE agent_ui)
+target_link_libraries(agent-buddy-sim PRIVATE agent_ui agent_radar)
 target_compile_definitions(agent-buddy-sim PRIVATE
   AGENT_DEFAULT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/multi-agent-demo.json")
 if(AGENT_SIM_SDL)
@@ -67,8 +69,11 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(radar-tests tests/test_ld2450.c)
+  target_link_libraries(radar-tests PRIVATE agent_radar)
+  add_test(NAME radar-presence COMMAND radar-tests)
   add_executable(simulator-tests tests/test_simulator.c src/platform.c)
-  target_link_libraries(simulator-tests PRIVATE agent_ui)
+  target_link_libraries(simulator-tests PRIVATE agent_ui agent_radar)
   target_compile_definitions(simulator-tests PRIVATE
     AGENT_DEFAULT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/codex-demo.json"
     AGENT_FONT_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/fonts/corpus.txt")
@@ -84,7 +89,7 @@ if(BUILD_TESTING)
     --headless --state working --snapshot "${CMAKE_CURRENT_BINARY_DIR}/working.ppm")
 endif()
 
-foreach(target agent_model agent_ui agent-buddy-sim simulator-tests source-tests panel-tests)
+foreach(target agent_model agent_radar agent_ui agent-buddy-sim simulator-tests source-tests panel-tests radar-tests)
   if(TARGET ${target})
     if(MSVC)
       target_compile_options(${target} PRIVATE /W4 /utf-8)
@@ -94,7 +99,7 @@ foreach(target agent_model agent_ui agent-buddy-sim simulator-tests source-tests
   endif()
 endforeach()
 if(AGENT_SIM_SANITIZE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(target lvgl cjson agent_model agent_ui agent-buddy-sim simulator-tests source-tests panel-tests)
+  foreach(target lvgl cjson agent_model agent_radar agent_ui agent-buddy-sim simulator-tests source-tests panel-tests radar-tests)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
       target_link_options(${target} PUBLIC -fsanitize=address,undefined)

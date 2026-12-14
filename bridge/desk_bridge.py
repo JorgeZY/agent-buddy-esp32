@@ -29,7 +29,7 @@ from codex_desk import CodexSessionNames, codex_sessions_dir, follow_recent
 from desk_daily import DailyCompletions, follow_completions
 from desk_detail import display_preview
 from desk_studio import ClaudeStudio, WORKER_EVENTS, WORKER_LIMIT, percentage
-from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, accepts_event, limited
+from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, LOG_TOOLS, accepts_event, limited
 from desk_interaction import (APPROVAL_TOOLS, INTERACTION_BODY_BYTES, MAC, REQUEST_ID, ClaudeCompletions, DeskInteractions,
                               clear_interaction_key, interaction_mac, opaque_field, publish_interaction_key)
 
@@ -64,6 +64,7 @@ class ToolCall:
     preview: str
     use_id: str
     outcome: dict | None = None
+    logged_result: bool = False
 
 
 class ToolTrail:
@@ -77,14 +78,20 @@ class ToolTrail:
         self.running = OrderedDict()
         self.count = 0
 
-    def start(self, event, tool, preview, now):
+    def start(self, event, tool, preview, now, *, running=True):
         use = opaque_field(event, "tool_use_id")
         if use and use in self.recent:
+            # Either the post hook or the log can arrive first. A late path
+            # can fill a missing preview without replacing the actual result.
+            if preview and tool in LOG_TOOLS:
+                call = next((c for c in self.calls if c.use_id == use), None)
+                if call and call.name == tool and not call.preview:
+                    call.preview = preview
             return False
         call = ToolCall(tool, preview, use)
         self.calls.appendleft(call)
         self.count += 1
-        if tool != "AskUserQuestion":
+        if running and tool != "AskUserQuestion":
             self.running[use] = now
             self.running.move_to_end(use)
             if len(self.running) > RECENT_USE_LIMIT:
@@ -103,10 +110,11 @@ class ToolTrail:
         if not use:
             return
         call = self.recent.get(use) or next((c for c in self.calls if c.use_id == use), None)
-        if not call or call.outcome or call.name != tool:
+        if not call or (call.outcome and not call.logged_result) or call.name != tool:
             return
         success = event["hook_event_name"] == "PostToolUse"
         call.outcome = {"status": "ok" if success else "failed"}
+        call.logged_result = False
         duration = event.get("duration_ms")
         if type(duration) is int and 0 <= duration <= 86400000:
             call.outcome["duration_ms"] = duration
@@ -314,6 +322,35 @@ class DeskStore:
                 self.early_context.pop(next(iter(self.early_context)))
             self.early_context[sid] = (self.clock(), used)
 
+    def claude_targets(self):
+        with self.lock:
+            return {s["session_id"]: s["log_turn"] for s in self.slots
+                    if s and s["agent"] == "claude" and s["connected"]}
+
+    def observe_claude_log(self, sid, update):
+        # A scan can span a new prompt, close, timeout or slot replacement.
+        # Never create/revive a card, prolong its timer, or satisfy an approval.
+        with self.lock:
+            s = next((s for s in self.slots if s and s["session_id"] == sid), None)
+            if not s or not s["connected"] or s["agent"] != "claude" or s["log_turn"] != update.turn:
+                return
+            s["studio"].observe_inputs(update)
+            if not update.tools or not update.turn:
+                return
+            trail = s["trail"]
+            for use, tool, preview, failed in update.tools:
+                if tool:
+                    trail.start({"tool_use_id": use}, tool, preview, self.clock(), running=False)
+                else:
+                    call = next((c for c in trail.calls if c.use_id == use), None)
+                    if call and call.name in LOG_TOOLS and not call.outcome:
+                        call.outcome = {"status": "failed" if failed else "ok"}
+                        call.logged_result = True
+            if trail.calls and not s["approvals"] and s["state"] != "waiting":
+                latest = trail.calls[0]
+                if latest.name in LOG_TOOLS:
+                    s.update(tool_name=latest.name, detail=latest.preview)
+
     def handle(self, event):
         if not isinstance(event, dict):
             raise ValueError("object required")
@@ -381,7 +418,7 @@ class DeskStore:
                 self.slots[index] = {**empty_slot(index), "agent": agent, "session_id": sid,
                                      "elapsed": None, "anchor": now, "seen": now, "tool_name": "",
                                      "trail": ToolTrail(), "studio": ClaudeStudio(),
-                                     "approval_turn": "", "approvals": {}}
+                                      "approval_turn": "", "approvals": {}, "log_turn": ""}
             s = self.slots[index]
             if name == "Stop" and not native_codex:
                 completed = event.get("completed_at_ms") if agent == "codex" else epoch
@@ -390,10 +427,15 @@ class DeskStore:
             if agent == "claude":
                 if name == "SessionStart" and event.get("source") != "compact":
                     s["studio"] = ClaudeStudio()
+                    s["log_turn"] = ""
+                elif name == "UserPromptSubmit":
+                    s["log_turn"] = opaque_field(event, "turn_id")
                 early = self.early_context.pop(sid, None)
                 if early and now - early[0] <= 10:
                     s["studio"].sample(early[1])
                 s["studio"].observe(event, now)
+            elif not native_codex:
+                s["studio"].restore_rollout(event.get("context"))
             self._freeze(s, now)
             if name == "PostToolBatch":
                 uses = event.get("completed_tool_uses")
@@ -414,6 +456,10 @@ class DeskStore:
                 if name == "PreToolUse" and not s["trail"].start(event, tool, preview, now):
                     return
                 if name in ("PostToolUse", "PostToolUseFailure"):
+                    # Fast reads often finish before the next log poll. Use
+                    # the same ID on both paths, including older full hooks.
+                    if tool in LOG_TOOLS and opaque_field(event, "tool_use_id"):
+                        s["trail"].start(event, tool, preview, now, running=False)
                     s["trail"].finish(event, tool)
                 if (name in ("Stop", "StopFailure", "SessionEnd", "PreCompact")
                         or notification == "idle_prompt"):
@@ -624,8 +670,7 @@ class DeskStore:
                 record = {key: s[key] for key in ("agent", "session_id", "project", "state", "action", "detail", "connected", "demo")}
                 if name := self.session_names.get(s["session_id"]):
                     record["session_name"] = name
-                if s["agent"] == "claude":
-                    s["studio"].display(record, now)
+                s["studio"].display(record, now)
                 if s.get("last_completed_ms"):
                     record["last_completed_ms"] = s["last_completed_ms"]
                 if s["approvals"]:
@@ -814,17 +859,24 @@ def context_command(args):
     return shlex.join(args)
 
 
+PRE_TOOL_MATCHER = "^(?!(?:" + "|".join(LOG_TOOLS) + ")$).+"
+
+
 def settings(port=47824):
-    # Async stdout cannot make a decision. Only the two matching interaction
-    # handlers can block Claude and must never inherit the async flag.
     executable, *args = hook_arguments("claude", port)
     handler = {"type": "command", "command": executable, "args": args}
-    hooks = {event: [{"hooks": [{**handler, "async": True, "timeout": 2}]}] for event in CLAUDE_EVENTS}
+    # Finish sending the two final notices before the CLI reaps async children.
+    # They never wait for a device or return a decision. Keep slower Python
+    # fallbacks asynchronous on Windows when no native client is installed.
+    sync_end = os.name != "nt" or Path(executable).name.casefold() == "agentdeskhook.exe"
+    hooks = {event: [{"hooks": [{**handler, "timeout": 2,
+                                 "async": not (sync_end and event in ("Stop", "SessionEnd"))}]}]
+             for event in CLAUDE_EVENTS}
+    hooks["PreToolUse"][0]["matcher"] = PRE_TOOL_MATCHER
     interaction = {**handler, "args": [*args, "--interaction"], "timeout": 30}
     hooks["PermissionRequest"].append({"matcher": "|".join(APPROVAL_TOOLS), "hooks": [interaction.copy()]})
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [interaction.copy()]})
-    status = {"type": "command", "command": context_command([executable, *args, "--context"])}
-    return {"hooks": hooks, "statusLine": status}
+    return {"hooks": hooks}
 
 
 def codex_approval_settings(port=47824):
@@ -860,6 +912,11 @@ def registration_arguments(handler):
 
 
 def matches_registration(candidate, generated):
+    if (generated.get("matcher") == PRE_TOOL_MATCHER and isinstance(candidate, dict)
+            and "matcher" not in candidate):
+        # Older versions used an unfiltered PreToolUse handler. The strict
+        # handler comparison below still protects other commands and matchers.
+        candidate = {**candidate, "matcher": PRE_TOOL_MATCHER}
     if (not isinstance(candidate, dict) or candidate.keys() != generated.keys()
             or candidate.get("matcher") != generated.get("matcher")):
         return False
@@ -896,20 +953,21 @@ def merge_hook_groups(current, registration, source):
         raise ValueError(f"Invalid hooks file: {source}")
     hooks = current.setdefault("hooks", {})
     changed = False
-    # Only replace a line exactly matching our existing hook's companion.
-    # User status lines, even wrappers that call our command, stay untouched.
-    if "statusLine" in registration:
-        status = current.get("statusLine")
-        own = "statusLine" not in current
+    # New installs need no status-line process. Only relocate our exact old
+    # companion, never install over a user's script or a missing status line.
+    if "statusLine" in current and "SessionStart" in registration["hooks"]:
+        start = registration["hooks"]["SessionStart"][0]
         existing = hooks.get("SessionStart", [])
         if isinstance(existing, list):
             for group in existing:
-                if matches_registration(group, registration["hooks"]["SessionStart"][0]):
+                if matches_registration(group, start):
                     args = registration_arguments(group["hooks"][0])
-                    own |= status == {"type": "command", "command": context_command([*args, "--context"])}
-        if own and status != registration["statusLine"]:
-            current["statusLine"] = registration["statusLine"]
-            changed = True
+                    if current["statusLine"] == {"type": "command", "command": context_command([*args, "--context"])}:
+                        replacement = context_command([*registration_arguments(start["hooks"][0]), "--context"])
+                        if replacement != current["statusLine"]["command"]:
+                            current["statusLine"] = {"type": "command", "command": replacement}
+                            changed = True
+                        break
     for event, groups in registration["hooks"].items():
         existing = hooks.setdefault(event, [])
         if not isinstance(existing, list):
@@ -1208,6 +1266,8 @@ def main(argv=None):
                                             claude_config_dir() / "projects", store.observe_completions,
                                             store.completion_history_ready, watcher_stop),
                                       kwargs={"observe_usage": store.observe_token_usage,
+                                              "claude_targets": store.claude_targets,
+                                              "publish_claude": store.observe_claude_log,
                                               "codex_archive": codex_root.parent / "archived_sessions" if codex_root else None},
                                       name="daily-activity", daemon=True)
     history_watcher.start()

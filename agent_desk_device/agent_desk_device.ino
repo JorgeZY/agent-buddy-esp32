@@ -12,6 +12,7 @@ extern "C" {
 #include "src/agent_ui.h"
 #include "src/demo_source.h"
 #include "src/live_source.h"
+#include "src/ld2450.h"
 }
 
 #if !CONFIG_IDF_TARGET_ESP32S3 || !ARDUINO_USB_CDC_ON_BOOT || ARDUINO_USB_MODE != 1
@@ -24,6 +25,11 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 constexpr int Width = 480, Height = 272;
 constexpr int Backlight = 1, TouchSda = 8, TouchScl = 4, TouchInt = 3, TouchReset = 38;
 constexpr int BootButton = 0;
+constexpr int RadarPrimaryRx = 44, RadarAlternateRx = 43;
+constexpr uint64_t RadarProbeIntervalMs = 1200;
+constexpr uint32_t RadarBaudRates[] = {256000, 115200, 230400, 460800, 57600, 38400, 19200, 9600};
+constexpr size_t RadarBaudCount = sizeof(RadarBaudRates) / sizeof(RadarBaudRates[0]);
+constexpr const char *RadarStates[] = {"offline", "unknown", "seated", "leaving", "away"};
 constexpr uint8_t PanelRotation = 2;
 constexpr bool PanelInversion = true;
 constexpr uint32_t PanelPowerOnMs = 150;
@@ -50,11 +56,18 @@ agent_panel_color_t panelColor;
 bool panelGammaEnabled = true;
 agent_model_t *model = nullptr, *incoming = nullptr;
 live_source_t live;
+ld2450_t radar;
+int radarRx = RadarPrimaryRx;
+size_t radarBaudIndex = 0;
+uint64_t nextRadarProbe = 0;
 agent_ui_t *ui = nullptr;
 Preferences deskPreferences;
 bool deskPreferencesReady = false;
 agent_theme_id_t savedTheme = AGENT_THEME_DEFAULT;
 uint16_t savedIdleSeconds = AGENT_CLOCK_DEFAULT_SECONDS;
+uint32_t savedLogWindow = DESK_LOG_WINDOW_DEFAULT;
+uint32_t savedRadarSeat = 0;
+bool savedRadarAuto = true;
 uint64_t nextPreferenceSaveAttempt = 0;
 bool touchReady = false;
 lv_timer_t *touchReadTimer = nullptr;
@@ -315,10 +328,39 @@ void printStatus() {
                 (int)esp_reset_reason(), (unsigned long)millis(),
                 (unsigned)PanelInversion, (unsigned)PanelRotation,
                 ui && agent_ui_hides_offline(ui) ? "online" : "all");
-  Serial.printf(" CLOCK=1 CLOCK_SYNC=%u CLOCK_VIEW=%u CLOCK_IDLE_S=%u MODEL_TOKEN_HISTORY=1 LCD_GAMMA_X100=%u%s\n",
+  Serial.printf(" CLOCK=1 CLOCK_SYNC=%u CLOCK_VIEW=%u CLOCK_IDLE_S=%u MODEL_TOKEN_HISTORY=1 LCD_GAMMA_X100=%u%s",
                 (unsigned)(clockLocalEpochMs != 0), (unsigned)(ui && agent_ui_clock_visible(ui)),
                 ui ? agent_ui_idle_seconds(ui) : 0U,
                 panelGammaEnabled ? AGENT_PANEL_GAMMA_X100 : 100U, ui && touchReady ? " INTERACTION=1" : "");
+  // Keep DESK/1 under the 512-byte limit of existing bridges.
+  Serial.printf(" FW=0.5.1 RADAR=%s RADAR_AUTO=%u RADAR_TARGETS=%u AWAY=%u\n",
+                RadarStates[radar.presence], (unsigned)(ui && agent_ui_radar_auto(ui)),
+                (unsigned)radar.targets, (unsigned)(ui && agent_ui_page(ui) == DESK_AWAY));
+}
+
+void pollRadar(uint64_t now) {
+  uint8_t bytes[256];
+  int available = Serial1.available();
+  size_t count = available > 0 ? Serial1.read(bytes, min((size_t)available, sizeof(bytes))) : 0;
+  ld2450_update(&radar, bytes, count, now);
+  if (radar.presence != AGENT_RADAR_OFFLINE) {
+    nextRadarProbe = now + RadarProbeIntervalMs;
+    return;
+  }
+  if (now < nextRadarProbe) return;
+
+  // Receive only. A valid stream locks both the P1 input and the baud rate.
+  int alternate = radarRx == RadarPrimaryRx ? RadarAlternateRx : RadarPrimaryRx;
+  if (Serial1.setPins(alternate, -1)) {
+    if (alternate == RadarPrimaryRx) {
+      radarBaudIndex = (radarBaudIndex + 1) % RadarBaudCount;
+      Serial1.updateBaudRate(RadarBaudRates[radarBaudIndex]);
+    }
+    Serial1.flush(false);
+    ld2450_reset_stream(&radar);
+    radarRx = alternate;
+  }
+  nextRadarProbe = now + RadarProbeIntervalMs;
 }
 
 void handleUsbLine(uint64_t now) {
@@ -326,6 +368,10 @@ void handleUsbLine(uint64_t now) {
     serialLine[serialLength] = '\0';
     if (!strcmp(serialLine, "ping")) {
       printStatus();
+    } else if (!strcmp(serialLine, "radar")) {
+      Serial.printf("RADAR/1 RADAR=%s RADAR_RX=%d RADAR_BAUD=%lu RADAR_BYTES=%lu RADAR_FRAMES=%lu RADAR_TARGETS=%u\n",
+                    RadarStates[radar.presence], radarRx, (unsigned long)RadarBaudRates[radarBaudIndex],
+                    (unsigned long)radar.received_bytes, (unsigned long)radar.frames, (unsigned)radar.targets);
     } else if (!strncmp(serialLine, "clock ", sizeof("clock ") - 1)) {
       syncClock(serialLine + sizeof("clock ") - 1, now);
     } else if (serialLine[0] == '{') {
@@ -369,6 +415,15 @@ void restorePreferences() {
   agent_ui_set_theme(ui, savedTheme);
   agent_ui_set_idle_seconds(ui, deskPreferences.getUShort("idleSeconds", AGENT_CLOCK_DEFAULT_SECONDS));
   savedIdleSeconds = agent_ui_idle_seconds(ui);
+  agent_ui_set_log_window(ui, deskPreferences.getUInt("log-window", DESK_LOG_WINDOW_DEFAULT));
+  savedLogWindow = agent_ui_log_window(ui);
+  savedRadarAuto = deskPreferences.getBool("radar-auto", true);
+  agent_ui_set_radar_auto(ui, savedRadarAuto);
+  savedRadarSeat = deskPreferences.getUInt("radar-seat", 0);
+  agent_radar_point_t seat = {static_cast<int16_t>(savedRadarSeat & 0xffff),
+                              static_cast<int16_t>(savedRadarSeat >> 16)};
+  agent_ui_set_radar_seat(ui, seat);
+  ld2450_set_calibration(&radar, seat);
 }
 
 void persistPreferences(uint64_t now) {
@@ -383,6 +438,22 @@ void persistPreferences(uint64_t now) {
   if (seconds != savedIdleSeconds) {
     if (deskPreferences.putUShort("idleSeconds", seconds) == sizeof(seconds))
       savedIdleSeconds = seconds;
+    else nextPreferenceSaveAttempt = now + PreferenceSaveRetryMs;
+  }
+  uint32_t window = agent_ui_log_window(ui);
+  if (window != savedLogWindow) {
+    if (deskPreferences.putUInt("log-window", window) == sizeof(window)) savedLogWindow = window;
+    else nextPreferenceSaveAttempt = now + PreferenceSaveRetryMs;
+  }
+  bool automatic = agent_ui_radar_auto(ui);
+  if (automatic != savedRadarAuto) {
+    if (deskPreferences.putBool("radar-auto", automatic)) savedRadarAuto = automatic;
+    else nextPreferenceSaveAttempt = now + PreferenceSaveRetryMs;
+  }
+  agent_radar_point_t seat = agent_ui_get_radar_seat(ui);
+  uint32_t packed = (static_cast<uint32_t>(static_cast<uint16_t>(seat.y)) << 16) | static_cast<uint16_t>(seat.x);
+  if (packed != savedRadarSeat) {
+    if (deskPreferences.putUInt("radar-seat", packed) == sizeof(packed)) savedRadarSeat = packed;
     else nextPreferenceSaveAttempt = now + PreferenceSaveRetryMs;
   }
 }
@@ -432,6 +503,11 @@ void setup() {
   restorePreferences();
   lv_refr_now(display);
   digitalWrite(Backlight, HIGH);
+  pinMode(RadarPrimaryRx, INPUT);
+  pinMode(RadarAlternateRx, INPUT);
+  Serial1.setRxBufferSize(1024);
+  Serial1.begin(RadarBaudRates[radarBaudIndex], SERIAL_8N1, radarRx, -1);
+  nextRadarProbe = nowMs() + RadarProbeIntervalMs;
   printStatus();
 }
 
@@ -448,11 +524,14 @@ void loop() {
   lv_timer_handler();
 
   now = nowMs();
+  ld2450_set_calibration(&radar, agent_ui_get_radar_seat(ui));
+  pollRadar(now);
   pollUsb(now);
   live_source_expire(&live, model, now);
   static uint64_t nextUpdate = 0;
   if (now >= nextUpdate) {
     updateClock(now);
+    agent_ui_radar_sample(ui, radar.presence, radar.points, radar.targets);
     agent_ui_update(ui, now, false);
     nextUpdate = now + (agent_ui_clock_visible(ui) ? 32 : 60);
   }

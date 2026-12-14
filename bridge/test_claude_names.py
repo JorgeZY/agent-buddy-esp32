@@ -2,8 +2,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from claude_names import ClaudeSessionNames, MAX_TITLE_RECORD
+from claude_log import open_transcript
 from desk_hook import opaque_id
 
 
@@ -54,6 +56,22 @@ class ClaudeSessionNameTests(unittest.TestCase):
         nested.mkdir(parents=True)
         (nested / f"{OTHER}.jsonl").write_bytes(title_record("custom-title", "Subagent title", OTHER))
         self.assertEqual(self.reader.poll(), {KEY: "Valid title"})
+
+    def test_no_reopen_while_idle_or_waiting_for_a_partial_record(self):
+        self.transcript.write_bytes(title_record("ai-title", "First"))
+        with patch("claude_names.open_transcript", wraps=open_transcript) as opened:
+            for _ in range(4):
+                self.assertEqual(self.reader.poll([KEY]), {KEY: "First"})
+            self.assertEqual(opened.call_count, 1)
+            with self.transcript.open("ab") as stream:
+                stream.write(title_record("custom-title", "Last")[:-1])
+            for _ in range(4):
+                self.assertEqual(self.reader.poll([KEY]), {KEY: "First"})
+            self.assertEqual(opened.call_count, 2)
+            with self.transcript.open("ab") as stream:
+                stream.write(b"\n")
+            self.assertEqual(self.reader.poll([KEY]), {KEY: "Last"})
+            self.assertEqual(opened.call_count, 3)
 
     def test_filter_sessions_and_reset_on_replace_or_delete(self):
         self.transcript.write_bytes(title_record("custom-title", "Original longer title"))

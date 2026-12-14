@@ -3,6 +3,7 @@
 #include "demo_source.h"
 #include "live_source.h"
 #include "platform.h"
+#include "radar_demo.h"
 #include "utf8.h"
 #include "pixel_animation.h"
 #include <stdio.h>
@@ -629,7 +630,7 @@ static void studio_workflow(agent_platform_t *platform, agent_model_t *model)
     agent_ui_update(ui, 4000, false);
     CHECK(agent_ui_page(ui) == DESK_HOME && !has_label(screen, "小队 8"));
     click(platform, 450, 18);
-    click_label(platform, screen, "夜景");
+    click_label(platform, screen, "街景");
     CHECK(agent_ui_page(ui) == DESK_CITY && !agent_ui_settings_visible(ui));
     agent_ui_update(ui, 122000, false);
     CHECK(!agent_ui_clock_visible(ui));
@@ -711,21 +712,57 @@ static void claude_workflow(agent_platform_t *platform, agent_model_t *model)
     agent_session_transition(s, AGENT_WORKING, "运行命令", "git status", 1000);
     s->tool_count = 6;
     strcpy(s->last_tool, "Bash");
-    s->previous_count = 2;
+    agent_ui_update(ui, 1000, false);
+    CHECK(has_label(screen, "等待同步") && !has_label(screen, "工具记录  ·  本轮 6 次"));
+    s->previous_count = 1;
     strcpy(s->previous_tools[0].name, "Edit");
     strcpy(s->previous_tools[0].preview, "C:\\workspace\\desk-demo\\src\\panel.c");
+    agent_ui_update(ui, 1000, false);
+    CHECK(has_label(screen, "工具记录  ·  本轮 6 次") && has_label(screen, "src\\panel.c"));
+    CHECK(count_visible_labels(screen, "git status") == 1);
+    s->previous_count = 2;
     strcpy(s->previous_tools[1].name, "Read");
     strcpy(s->previous_tools[1].preview, "src/测试.c");
     agent_ui_update(ui, 1000, false);
     CHECK(model->selected == 1 && agent_ui_session_on_page(ui, 0) == s && !agent_ui_session_on_page(ui, 1));
     CHECK(has_label(screen, "会话 1") && has_label(screen, "Bash  ·  运行命令"));
     CHECK(has_label(screen, "src\\panel.c") && has_label(screen, "src/测试.c"));
+    click_label(platform, screen, "详情");
+    lv_obj_t *overlay = lv_obj_get_parent(lv_obj_get_parent(find_label(screen, "关闭")));
+    CHECK(has_label(overlay, "调用详情") && has_label(overlay, "#6   Bash") && has_label(overlay, "git status"));
+    CHECK(!has_label(overlay, "#5   Edit") && !has_label(overlay, s->previous_tools[0].preview));
+    click_label(platform, overlay, "关闭");
     click_label(platform, screen, "工具记录  ·  本轮 6 次");
     CHECK(agent_ui_details_visible(ui) && has_label(screen, "#6   Bash") && has_label(screen, "#4   Read"));
-    CHECK(has_label(screen, s->previous_tools[0].preview) && has_label(screen, "最近 3 条  ·  本轮 6 次"));
+    CHECK(!has_label(overlay, s->previous_tools[0].preview) && has_label(overlay, "最近 3 条  ·  本轮 6 次"));
+    /* The row moves down while the finger is still on the screen. */
+    lv_area_t edit_row = label_area(overlay, "#5   Edit");
+    int x = (edit_row.x1 + edit_row.x2) / 2, y = (edit_row.y1 + edit_row.y2) / 2;
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, x, y, true);
+    s->previous_tools[2] = s->previous_tools[1];
+    s->previous_tools[1] = s->previous_tools[0];
+    s->previous_tools[0] = (agent_past_tool_t){"Bash", "git status", {0}};
+    s->previous_count = 3;
+    s->tool_count = 7;
+    strcpy(s->detail, "git log");
+    agent_ui_update(ui, 1200, false);
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, x, y, false);
+    lv_timer_handler();
+    CHECK(has_label(overlay, "#5   Edit") && has_label(overlay, s->previous_tools[1].preview));
+    CHECK(!has_label(overlay, "git status") && !has_label(overlay, "git log"));
+    s->previous_tools[0] = s->previous_tools[1];
+    s->previous_tools[1] = s->previous_tools[2];
+    s->previous_count = 2;
+    s->tool_count = 6;
+    strcpy(s->detail, "git status");
+    agent_ui_update(ui, 1300, false);
+    CHECK(has_label(overlay, s->previous_tools[0].preview) && !has_label(overlay, "#6   Bash"));
+    CHECK(!has_label(overlay, "git status") && !has_label(overlay, "#4   Read"));
+    click_label(platform, overlay, "工具记录");
     strcpy(s->previous_tools[1].preview, "new.c");
     agent_ui_update(ui, 1500, false);
-    lv_obj_t *overlay = lv_obj_get_parent(lv_obj_get_parent(find_label(screen, "关闭")));
     CHECK(has_label(overlay, "new.c") && !has_label(overlay, "src/测试.c"));
     click_label(platform, screen, "关闭");
     CHECK(has_label(screen, "new.c") && !has_label(screen, "src/测试.c"));
@@ -733,20 +770,75 @@ static void claude_workflow(agent_platform_t *platform, agent_model_t *model)
     s->context = (agent_context_t){.samples = {0, 82, 26}, .count = 3, .has_before = true,
                                    .has_after = true, .before = 82, .after = 26};
     agent_ui_update(ui, 1550, false);
-    click_label(platform, screen, "上下文 26%");
+    CHECK(has_label(screen, "上下文") && has_label(screen, "26%"));
+    click_label(platform, screen, "26%");
     CHECK(agent_ui_page(ui) == DESK_CONTEXT && !agent_ui_details_visible(ui));
     CHECK(!agent_ui_dashboard_shows_provider(ui, AGENT_CLAUDE));
     s->context.samples[2] = 0;
     agent_ui_update(ui, 1600, false);
     click(platform, 429, 23);
-    CHECK(agent_ui_page(ui) == DESK_HOME && has_label(screen, "上下文 0%"));
+    CHECK(agent_ui_page(ui) == DESK_HOME && has_label(screen, "0%"));
     click(platform, 80, 115);
     CHECK(has_label(screen, "#6   Bash"));
     click_label(platform, screen, "关闭");
-    click_label(platform, screen, "上下文 0%");
+    click_label(platform, screen, "0%");
     memset(&s->context, 0, sizeof(s->context));
     agent_ui_update(ui, 1700, false);
-    CHECK(agent_ui_page(ui) == DESK_HOME && !has_label(screen, "上下文 0%"));
+    CHECK(agent_ui_page(ui) == DESK_CONTEXT);
+    click(platform, 429, 23);
+    CHECK(agent_ui_page(ui) == DESK_HOME && has_label(screen, "上下文"));
+
+    s->context = (agent_context_t){.tokens = 70200, .peak = 108000, .samples = {25, 100, 65}, .count = 3};
+    agent_ui_update(ui, 1750, false);
+    CHECK(agent_ui_log_window(ui) == 1000000);
+    CHECK(has_label(screen, "7%") && !has_label(screen, "65%"));
+    CHECK(label_area(screen, "上下文").x2 < 353 && label_area(screen, "7%").x1 > 353);
+    const lv_font_t *meter_font = lv_obj_get_style_text_font(find_label(screen, "上下文"), LV_PART_MAIN);
+    lv_font_glyph_dsc_t glyph;
+    CHECK(lv_font_get_glyph_dsc(meter_font, &glyph, 0x4e0a, 0) && !glyph.is_placeholder);
+    CHECK(lv_font_get_glyph_dsc(meter_font, &glyph, 0x4e0b, 0) && !glyph.is_placeholder);
+    CHECK(lv_font_get_glyph_dsc(meter_font, &glyph, 0x6587, 0) && !glyph.is_placeholder);
+    click(platform, 353, 53); /* Directly on the segmented meter. */
+    CHECK(agent_ui_page(ui) == DESK_CONTEXT);
+    click(platform, 352, 228); /* Neither choice in the gap. */
+    CHECK(agent_ui_log_window(ui) == 1000000);
+    click(platform, 290, 228);
+    CHECK(agent_ui_log_window(ui) == 200000);
+    click(platform, 429, 23);
+    CHECK(has_label(screen, "35%"));
+    click_label(platform, screen, "35%");
+    click(platform, 404, 227);
+    CHECK(agent_ui_log_window(ui) == 1000000);
+    click(platform, 290, 228);
+    /* A live status line sample can replace the scale choices mid-tap. */
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 404, 227, true);
+    s->context = (agent_context_t){.samples = {42}, .count = 1};
+    agent_ui_update(ui, 1760, false);
+    lv_tick_inc(40);
+    agent_platform_pointer(platform, 404, 227, false);
+    CHECK(agent_ui_log_window(ui) == 200000 && agent_ui_page(ui) == DESK_CONTEXT);
+    click(platform, 404, 227); /* Reported percentages have no scale selector. */
+    CHECK(agent_ui_log_window(ui) == 200000);
+    click(platform, 429, 23);
+    CHECK(has_label(screen, "42%") && !has_label(screen, "35%"));
+    s->context = (agent_context_t){.tokens = 1999, .peak = 1999, .samples = {100}, .count = 1};
+    agent_ui_update(ui, 1770, false);
+    CHECK(has_label(screen, "<1%"));
+    s->context.tokens = s->context.peak = 2000;
+    agent_ui_update(ui, 1775, false);
+    CHECK(has_label(screen, "1%"));
+    s->context.tokens = s->context.peak = 200000;
+    agent_ui_update(ui, 1780, false);
+    CHECK(has_label(screen, "100%"));
+    agent_ui_set_log_window(ui, 0);
+    CHECK(agent_ui_log_window(ui) == 1000000);
+    click_label(platform, screen, "上下文");
+    s->context.peak = s->context.tokens = UINT32_MAX;
+    agent_ui_update(ui, 1800, false);
+    click(platform, 429, 23);
+    CHECK(agent_ui_page(ui) == DESK_HOME && has_label(screen, ">100%"));
+    memset(&s->context, 0, sizeof(s->context));
 
     agent_session_t *cx = &model->sessions[0], *other = &model->sessions[2];
     strcpy(cx->session_id, "codex-0123456789abcdef01234567");
@@ -756,7 +848,9 @@ static void claude_workflow(agent_platform_t *platform, agent_model_t *model)
     agent_session_transition(other, AGENT_IDLE, "等待输入", "", 2000);
     agent_ui_update(ui, 2000, false);
     CHECK(has_label(screen, "CLAUDE CODE  abcd") && has_label(screen, "CLAUDE CODE  9876"));
-    CHECK(has_label(screen, "运行 2") && has_label(screen, "工具 6 次"));
+    CHECK(has_label(screen, "运行 2") && has_label(screen, "上下文") && has_label(screen, "工具 6 次"));
+    lv_obj_update_layout(screen);
+    CHECK(label_area(screen, "工具 6 次").x2 < label_area(screen, "上下文").x1);
     click(platform, 450, 19);
     CHECK(has_label(screen, "Token 用量") && has_label(screen, "显示时间"));
     click_label(platform, screen, "返回");
@@ -836,6 +930,17 @@ static void claude_workflow(agent_platform_t *platform, agent_model_t *model)
     CHECK(has_label(screen, "会话 1") && has_label(screen, "已连接"));
     CHECK(agent_ui_dashboard_shows_provider(ui, AGENT_CODEX));
     CHECK(agent_ui_session_on_page(ui, 0) == cx && has_label(screen, "运行 1"));
+    click_label(platform, screen, "上下文");
+    CHECK(agent_ui_page(ui) == DESK_CONTEXT);
+    cx->context = (agent_context_t){.samples = {0, 37}, .count = 2};
+    agent_ui_update(ui, 73050, false);
+    CHECK(agent_ui_page(ui) == DESK_CONTEXT);
+    click(platform, 429, 23);
+    CHECK(has_label(screen, "上下文") && has_label(screen, "37%"));
+    click_label(platform, screen, "37%");
+    agent_session_transition(cx, AGENT_OFFLINE, "", "", 73100);
+    agent_ui_update(ui, 73100, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME && !has_label(screen, "37%") && !has_label(screen, "上下文"));
     agent_ui_destroy(ui);
 }
 
@@ -1052,6 +1157,7 @@ static void claude_capacity(agent_platform_t *platform, agent_ui_t *ui, agent_mo
     for (unsigned round = 1; round <= 4; ++round) {
         agent_ui_update(ui, round * 1000, false);
         click(platform, 80, 115);
+        click_label(platform, screen, "工具记录");
         CHECK(has_label(screen, "本轮 1234 次") && has_label(screen, "#1230   Read"));
         CHECK(has_label(screen, "成功  ·  1m 42s") && has_label(screen, "失败  ·  24h 00m"));
         click_label(platform, screen, "改动文件 5");
@@ -1068,6 +1174,114 @@ static void claude_capacity(agent_platform_t *platform, agent_ui_t *ui, agent_mo
     lv_mem_monitor(&after);
     CHECK(after.free_size + 2048 >= before.free_size);
     agent_ui_set_interaction_callback(ui, NULL, NULL);
+}
+
+static void radar_workflow(agent_platform_t *platform, agent_model_t *model)
+{
+    live_source_t source;
+    live_source_init(&source, model, 0);
+    agent_session_t *s = &model->sessions[0];
+    strcpy(s->session_id, "codex-radar-0001");
+    strcpy(s->project, "workspace");
+    strcpy(s->session_name, "雷达测试");
+    agent_session_transition(s, AGENT_WORKING, "Run", "ctest", 0);
+    lv_obj_t *screen = lv_screen_active();
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    CHECK(ui && agent_ui_radar_auto(ui));
+    agent_ui_update(ui, 0, false);
+    click(platform, 450, 19);
+    CHECK(has_label(screen, "离线"));
+    click_label(platform, screen, "离线"); /* The status belongs to the same tile. */
+    CHECK(has_label(screen, "未连接") && has_label(screen, "自动离席  开"));
+    CHECK(!has_label(screen, "空闲时钟") && !has_label(screen, "主题"));
+    click_label(platform, screen, "标定座位");
+    CHECK(!agent_radar_calibrated(agent_ui_get_radar_seat(ui)));
+    const agent_radar_point_t people[] = {{980, 1910}, {-120, 700}, {50, 5200}};
+    agent_ui_radar_sample(ui, AGENT_RADAR_SEATED, people, 3);
+    CHECK(has_label(screen, "已入座") && has_label(screen, "检测目标  3"));
+    click_label(platform, screen, "标定座位");
+    agent_radar_point_t seat = agent_ui_get_radar_seat(ui);
+    CHECK(seat.x == -120 && seat.y == 700 && has_label(screen, "座位已标定"));
+    click_label(platform, screen, "恢复默认");
+    CHECK(!agent_radar_calibrated(agent_ui_get_radar_seat(ui)));
+    click_label(platform, screen, "自动离席  开");
+    CHECK(!agent_ui_radar_auto(ui) && has_label(screen, "自动离席  关"));
+    click_label(platform, screen, "返回设置");
+    CHECK(has_label(screen, "在线") && !has_label(screen, "离线"));
+    agent_ui_radar_sample(ui, AGENT_RADAR_OFFLINE, NULL, 0);
+    CHECK(has_label(screen, "离线") && !has_label(screen, "在线"));
+    click(platform, 340, 180);
+    CHECK(has_label(screen, "毫米波雷达"));
+    agent_ui_settings_back(ui);
+    CHECK(has_label(screen, "雷达") && !has_label(screen, "毫米波雷达"));
+    click_label(platform, screen, "返回");
+    agent_ui_radar_sample(ui, AGENT_RADAR_AWAY, NULL, 0);
+    agent_ui_update(ui, 100, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME);
+    agent_ui_set_radar_auto(ui, true);
+    agent_ui_update(ui, 200, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME);
+
+    /* End-to-end: real LD2450 decoder, active task, empty reports, a
+     * disconnect while away, and a completion on the last return frame. */
+    ld2450_t radar = {0};
+    for (uint64_t t = 300; t <= 16000; t += 100) {
+        radar_demo_frame(ui, &radar, t <= 800, t);
+        agent_ui_update(ui, t, false);
+        CHECK(agent_ui_page(ui) == (t == 16000 ? DESK_AWAY : DESK_HOME));
+    }
+    CHECK(!agent_ui_clock_visible(ui));
+    ld2450_update(&radar, NULL, 0, 18000);
+    agent_ui_radar_sample(ui, radar.presence, radar.points, radar.targets);
+    agent_ui_update(ui, 18000, false);
+    CHECK(radar.presence == AGENT_RADAR_OFFLINE && agent_ui_page(ui) == DESK_AWAY);
+    for (uint64_t t = 18100; t <= 18300; t += 100) {
+        if (t == 18300) agent_session_transition(s, AGENT_DONE, "", "", t);
+        radar_demo_frame(ui, &radar, true, t);
+        agent_ui_update(ui, t, false);
+        CHECK(agent_ui_page(ui) == (t == 18300 ? DESK_REVIEW : DESK_AWAY));
+    }
+    click(platform, 130, 113);
+    CHECK(agent_ui_page(ui) == DESK_HOME && model->selected == 0);
+    agent_ui_radar_sample(ui, AGENT_RADAR_AWAY, NULL, 0);
+    agent_ui_update(ui, 20000, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME); /* Preserve the previous journal. */
+    click(platform, 450, 19);
+    click_label(platform, screen, "回顾");
+    click(platform, 435, 25);
+    agent_ui_update(ui, 21000, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME);
+
+    /* Manual mode and the return button always win. */
+    click(platform, 450, 19);
+    click_label(platform, screen, "离席");
+    agent_ui_radar_sample(ui, AGENT_RADAR_SEATED, people, 3);
+    agent_ui_update(ui, 22000, false);
+    CHECK(agent_ui_page(ui) == DESK_AWAY);
+    click(platform, 235, 238);
+    CHECK(agent_ui_page(ui) == DESK_REVIEW);
+    click(platform, 435, 25);
+    agent_ui_set_idle_seconds(ui, 30);
+    agent_ui_update(ui, 23000, false);
+    agent_ui_update(ui, 53000, false);
+    CHECK(agent_ui_clock_visible(ui));
+    agent_ui_radar_sample(ui, AGENT_RADAR_AWAY, NULL, 0);
+    agent_ui_update(ui, 54000, false);
+    CHECK(agent_ui_page(ui) == DESK_AWAY && !agent_ui_clock_visible(ui));
+    click(platform, 235, 238);
+    click(platform, 435, 25);
+    agent_ui_update(ui, 55000, false);
+    CHECK(agent_ui_page(ui) == DESK_HOME);
+    agent_ui_radar_sample(ui, AGENT_RADAR_SEATED, people, 3);
+    agent_ui_update(ui, 56000, false);
+    agent_ui_details(ui, true);
+    agent_ui_radar_sample(ui, AGENT_RADAR_AWAY, NULL, 0);
+    agent_ui_update(ui, 57000, false);
+    CHECK(agent_ui_details_visible(ui) && agent_ui_page(ui) == DESK_HOME);
+    agent_ui_details(ui, false);
+    agent_ui_update(ui, 58000, false);
+    CHECK(agent_ui_page(ui) == DESK_AWAY);
+    agent_ui_destroy(ui);
 }
 
 static void idle_preferences(agent_platform_t *platform, agent_model_t *model)
@@ -1144,9 +1358,9 @@ static void idle_preferences(agent_platform_t *platform, agent_model_t *model)
 
 static void theme_settings(agent_platform_t *platform, agent_ui_t *ui, const agent_model_t *model)
 {
-    static const struct { agent_theme_id_t theme; int x; } choices[] = {
-        {AGENT_THEME_ORANGE, 183}, {AGENT_THEME_TABBY, 297},
-        {AGENT_THEME_PANDA, 411}, {AGENT_THEME_DEFAULT, 69}
+    static const struct { agent_theme_id_t theme; int x; const char *name; } choices[] = {
+        {AGENT_THEME_ORANGE, 183, "胖橘"}, {AGENT_THEME_TABBY, 297, "山狸"},
+        {AGENT_THEME_PANDA, 411, "墨团"}, {AGENT_THEME_DEFAULT, 69, "双子"}
     };
     lv_obj_t *screen = lv_screen_active();
     lv_obj_t *root = lv_obj_get_child(screen, 0);
@@ -1157,15 +1371,42 @@ static void theme_settings(agent_platform_t *platform, agent_ui_t *ui, const age
     click(platform, 450, 19);
     CHECK(agent_ui_settings_visible(ui) && !agent_ui_details_visible(ui));
     CHECK(has_label(screen, "设置") && has_label(screen, "主题") && has_label(screen, "返回"));
-    CHECK(has_label(screen, "双子") && has_label(screen, "胖橘"));
-    CHECK(has_label(screen, "山狸") && has_label(screen, "墨团"));
+    CHECK(has_label(screen, "双子") && !has_label(screen, "胖橘"));
+    CHECK(!has_label(screen, "山狸") && !has_label(screen, "墨团") && !has_label(screen, "已选"));
+    static const char *const titles[] = {"显示时间", "街景", "离席", "主题", "Token 用量", "雷达"};
+    lv_area_t tiles[6];
+    for (size_t i = 0; i < 6; ++i) {
+        lv_area_t text = label_area(screen, titles[i]);
+        lv_obj_t *body = lv_obj_get_parent(find_label(screen, titles[i]));
+        lv_obj_get_coords(body, &tiles[i]);
+        CHECK(lv_obj_has_flag(body, LV_OBJ_FLAG_CLICKABLE));
+        CHECK(lv_area_get_width(&tiles[i]) >= 140 && lv_area_get_height(&tiles[i]) >= 48);
+        CHECK(tiles[i].y1 > 44 && tiles[i].y2 < 220 && tiles[i].x1 >= 12 && tiles[i].x2 < 468);
+        CHECK(text.x1 > tiles[i].x1 && text.x2 < tiles[i].x2 && text.y2 < tiles[i].y2);
+        if (i % 3) CHECK(tiles[i-1].x2 + 6 < tiles[i].x1 && tiles[i-1].y1 == tiles[i].y1);
+        if (i >= 3) CHECK(tiles[i-3].x1 == tiles[i].x1 && tiles[i-3].y2 + 6 < tiles[i].y1);
+    }
+    click(platform, 164, 180); /* Gutter between theme and usage. */
+    CHECK(has_label(screen, "空闲时钟") && !agent_ui_token_history_visible(ui));
     CHECK(agent_ui_fonts_cover("设置主题返回双子胖橘山狸墨团已选"));
 
     for (size_t i = 0; i < sizeof(choices) / sizeof(choices[0]); ++i) {
         if (i > 0) click(platform, 450, 19);
+        if (i == 0) click_label(platform, screen, "双子");
+        else if (i == 1) click(platform, 29, 178);
+        else click_label(platform, screen, "主题");
+        CHECK(has_label(screen, "主题") && has_label(screen, "返回设置") && !has_label(screen, "设置"));
+        CHECK(has_label(screen, "双子") && has_label(screen, "胖橘") &&
+              has_label(screen, "山狸") && has_label(screen, "墨团"));
+        CHECK(!has_label(screen, "雷达") && !has_label(screen, "空闲时钟"));
         click(platform, choices[i].x, 176);
         CHECK(agent_ui_settings_visible(ui) && agent_ui_get_theme(ui) == choices[i].theme);
         CHECK(count_visible_labels(screen, "已选") == 1);
+        CHECK(has_label(lv_obj_get_parent(find_label(screen, choices[i].name)), "已选"));
+        if (i == 1) agent_ui_settings_back(ui);
+        else click_label(platform, screen, "返回设置");
+        CHECK(agent_ui_settings_visible(ui) && has_label(screen, "空闲时钟"));
+        CHECK(has_label(screen, choices[i].name) && !has_label(screen, "已选"));
         click(platform, 425, 26);
         agent_ui_update(ui, 0, false);
         CHECK(!agent_ui_settings_visible(ui) && !has_label(screen, "墨团"));
@@ -1950,6 +2191,7 @@ int main(void)
     clock_behavior(platform, &model);
     dashboard_shortcuts(platform, &model);
     idle_preferences(platform, &model);
+    radar_workflow(platform, &model);
     claude_workflow(platform, &model);
     review_journal(&model);
     studio_workflow(platform, &model);

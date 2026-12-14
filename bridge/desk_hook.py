@@ -30,6 +30,9 @@ EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
           "PostToolUseFailure", "PermissionRequest", "Notification", "Stop",
           "StopFailure", "PreCompact", "PostCompact", "SessionEnd")
 CLAUDE_EVENTS = EVENTS + ("PostToolBatch", *WORKER_EVENTS)
+# These high-frequency read-only tools can use the transcript for their start.
+# The completion hook still carries the exact duration, result and a fallback path.
+LOG_TOOLS = ("Read", "Grep", "Glob")
 CODEX_STALE_EVENT = "SessionStale"
 
 
@@ -117,7 +120,8 @@ def sanitize_event(event, agent="claude", *, native_codex=False):
         payload["completed_tool_inputs"] = [identifier for identifier in identifiers if identifier]
         payload["completed_tool_uses"] = [opaque_id(call["tool_use_id"]) for call in calls
                                           if isinstance(call.get("tool_use_id"), str) and 0 < len(call["tool_use_id"]) <= 4096]
-    if ((name in ("PreToolUse", "PermissionRequest") or (native_codex and name == "PostToolUse"))
+    log_result = agent == "claude" and tool in LOG_TOOLS and name in ("PostToolUse", "PostToolUseFailure")
+    if ((name in ("PreToolUse", "PermissionRequest") or log_result or (native_codex and name == "PostToolUse"))
             and isinstance(arguments, dict)
             and not tool.lower().startswith("mcp__")):
         preview = tool_preview(tool, arguments)

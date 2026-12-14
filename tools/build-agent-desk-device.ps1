@@ -33,11 +33,14 @@ $binaries = Join-Path $arduino 'desk-binaries'
 New-Item -ItemType Directory -Path $source, $lvgl, $binaries -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/agent_desk_device.ino') -Destination $sketch -Force
 Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/panel_color.h') -Destination $sketch -Force
+foreach ($file in @('ld2450.c', 'ld2450.h')) {
+    Copy-Item -LiteralPath (Join-Path $project "agent_desk_device/$file") -Destination $source -Force
+}
 Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/lv_conf.h') -Destination $libraries -Force
 Copy-Item -LiteralPath (Join-Path $project 'simulator/lv_conf.h') -Destination (Join-Path $libraries 'agent_lv_conf_common.h') -Force
 foreach ($file in @('agent_model.c', 'agent_model.h', 'agent_ui.c', 'agent_ui.h', 'desk_views.c', 'desk_views.h', 'desk_review.c', 'desk_review.h', 'agent_theme.c', 'agent_theme.h', 'agent_filter_labels.h',
                     'demo_source.c', 'demo_source.h', 'live_source.c', 'live_source.h', 'pixel_animation.c',
-                    'pixel_animation.h', 'pixel_robot.h', 'utf8.c', 'utf8.h')) {
+                    'pixel_animation.h', 'pixel_robot.h', 'utf8.c', 'utf8.h', 'agent_radar.h')) {
     Copy-Item -LiteralPath (Join-Path $project "simulator/src/$file") -Destination $source -Force
 }
 foreach ($file in @('agent_font_12.c', 'agent_font_16.c', 'agent_font_24.c', 'agent_session_cjk_16.c', 'agent_pixel.c')) {

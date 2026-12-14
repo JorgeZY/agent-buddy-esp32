@@ -467,15 +467,20 @@ class DeskStateTests(unittest.TestCase):
         self.clock.value += 2
         self.assertEqual(self.record()["elapsed_seconds"], 2)
 
-    def test_only_approval_and_question_can_block_claude(self):
+    def test_only_interactions_wait_for_a_reply_and_native_exit_notices_finish(self):
         config = settings()
         self.assertNotIn("permissions", config)
+        self.assertNotIn("statusLine", config)
         self.assertEqual(set(config["hooks"]), set(CLAUDE_EVENTS))
         executable, *args = hook_arguments("claude", 47824)
+        sync_end = os.name != "nt" or Path(executable).name.casefold() == "agentdeskhook.exe"
         sync = []
         for event, groups in config["hooks"].items():
-            self.assertEqual(groups[0], {"hooks": [{"type": "command", "command": executable, "args": args,
-                                                    "timeout": 2, "async": True}]})
+            status = {"hooks": [{"type": "command", "command": executable, "args": args,
+                                 "timeout": 2, "async": not (sync_end and event in ("Stop", "SessionEnd"))}]}
+            if event == "PreToolUse":
+                status["matcher"] = "^(?!(?:Read|Grep|Glob)$).+"
+            self.assertEqual(groups[0], status)
             for group in groups[1:]:
                 sync.append((event, group["matcher"]))
                 self.assertEqual(group["hooks"], [{"type": "command", "command": executable,
@@ -488,6 +493,7 @@ class DeskStateTests(unittest.TestCase):
             old = Path(tmp) / "no-native-client.exe"
             with patch("desk_bridge.native_hook_path", return_value=old):
                 previous = settings(12345)
+            previous["hooks"]["PreToolUse"][0].pop("matcher")
             for groups in previous["hooks"].values():
                 handler = groups[0]["hooks"][0]
                 self.assertEqual(handler["command"], str(Path(sys.executable).resolve()))

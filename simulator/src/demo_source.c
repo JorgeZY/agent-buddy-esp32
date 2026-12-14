@@ -216,13 +216,44 @@ static bool read_percent(const cJSON *item, uint8_t *out)
     return true;
 }
 
+/* Each height uses two lowercase hex digits so cJSON need not allocate
+ * a number node per point on every frame. Only accept values 0..100. */
+static bool read_input_trend(agent_context_t *context, const cJSON *item)
+{
+    if (!cJSON_IsString(item)) return false;
+    const char *p = item->valuestring;
+    while (*p) {
+        if (context->count == AGENT_CONTEXT_SAMPLES || p[0] < '0' || p[0] > '6') return false;
+        int value = (p[0] - '0') * 16;
+        if (p[1] >= '0' && p[1] <= '9') value += p[1] - '0';
+        else if (p[1] >= 'a' && p[1] <= 'f') value += p[1] - 'a' + 10;
+        else return false;
+        if (value > 100) return false;
+        context->samples[context->count++] = (uint8_t)value;
+        p += 2;
+    }
+    return context->count > 0;
+}
+
 static void read_context(agent_session_t *session, const cJSON *value)
 {
     agent_context_t context = {0};
     const cJSON *samples = cJSON_GetObjectItemCaseSensitive(value, "samples");
     const cJSON *busy = cJSON_GetObjectItemCaseSensitive(value, "compacting");
-    if (!cJSON_IsArray(samples) || !cJSON_IsBool(busy)) return;
+    if (!cJSON_IsBool(busy)) return;
     context.compacting = cJSON_IsTrue(busy);
+    if (!samples && session->agent == AGENT_CLAUDE) {
+        uint64_t tokens, peak;
+        if (!read_unsigned(cJSON_GetObjectItemCaseSensitive(value, "tokens"), &tokens) || !tokens ||
+            !read_unsigned(cJSON_GetObjectItemCaseSensitive(value, "peak"), &peak) ||
+            peak < tokens || peak > UINT32_MAX ||
+            !read_input_trend(&context, cJSON_GetObjectItemCaseSensitive(value, "trend_hex"))) return;
+        context.tokens = (uint32_t)tokens;
+        context.peak = (uint32_t)peak;
+        session->context = context;
+        return;
+    }
+    if (!cJSON_IsArray(samples)) return;
     const cJSON *sample;
     cJSON_ArrayForEach(sample, samples) {
         if (context.count >= AGENT_CONTEXT_SAMPLES ||
@@ -399,20 +430,19 @@ static bool decode_source(agent_model_t *model, const char *json_text, uint64_t 
         if (!valid) break;
         /* Optional display metadata must not prevent a live status update. */
         read_string(item, "session_name", s->session_name, sizeof(s->session_name), false);
+        read_tool_history(s, item);
         if (live) {
-            read_tool_history(s, item);
             uint64_t last;
             if (read_unsigned(cJSON_GetObjectItemCaseSensitive(item, "last_completed_ms"), &last) &&
                 last <= generated + 5000) s->last_completed_ms = last;
-            if (s->agent == AGENT_CLAUDE && cJSON_IsTrue(connected) && s->state != AGENT_OFFLINE) {
-                read_context(s, cJSON_GetObjectItemCaseSensitive(item, "context"));
+            if (s->agent == AGENT_CLAUDE && cJSON_IsTrue(connected) && s->state != AGENT_OFFLINE)
                 read_workers(s, cJSON_GetObjectItemCaseSensitive(item, "workers"));
-            }
         }
         s->connected = cJSON_IsTrue(connected);
         s->demo = !live;
         if (!s->connected) s->state = AGENT_OFFLINE;
         if (s->state == AGENT_OFFLINE) s->connected = false;
+        if (s->connected) read_context(s, cJSON_GetObjectItemCaseSensitive(item, "context"));
         s->elapsed_known = elapsed && !cJSON_IsNull(elapsed);
         if (s->elapsed_known) {
             valid = cJSON_IsNumber(elapsed) && isfinite(elapsed->valuedouble) &&
@@ -535,14 +565,22 @@ void demo_source_play(demo_source_t *source, bool play, uint64_t now)
     source->playing = play;
 }
 
+static void demo_transition(agent_session_t *session, const demo_step_t *step, uint64_t now)
+{
+    /* A scripted step replaces the fixture's example command and its history. */
+    session->tool_count = session->previous_count = session->changed_count = 0;
+    session->last_tool[0] = 0;
+    session->last_outcome = (agent_tool_outcome_t){0};
+    agent_session_transition(session, step->state, step->action, step->detail, now);
+}
+
 void demo_source_tick(demo_source_t *source, agent_model_t *model, uint64_t now)
 {
     if (!source->playing) return;
     for (unsigned i = 0; i < AGENT_SESSION_COUNT; ++i) {
         if (now < source->next_ms[i]) continue;
         source->phase[i] = (source->phase[i] + 1) % STEP_COUNT;
-        const demo_step_t *step = &steps[source->phase[i]];
-        agent_session_transition(&model->sessions[i], step->state, step->action, step->detail, now);
+        demo_transition(&model->sessions[i], &steps[source->phase[i]], now);
         source->next_ms[i] = now + 5000 + i * 700;
     }
 }
@@ -555,5 +593,5 @@ void demo_source_set_state(demo_source_t *source, agent_model_t *model, agent_st
     source->next_ms[selected] = now + 5000 + selected * 700;
     /* A manually selected state starts a fresh demo interval on resume. */
     if (!source->playing) source->next_ms[selected] -= now - source->paused_ms;
-    agent_session_transition(&model->sessions[selected], state, steps[phase].action, steps[phase].detail, now);
+    demo_transition(&model->sessions[selected], &steps[phase], now);
 }
