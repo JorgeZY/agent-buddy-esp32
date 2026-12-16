@@ -100,6 +100,7 @@ brew install cmake ninja sdl2
 .\simulator\scripts\run.ps1
 .\simulator\scripts\run.ps1 --auto
 .\simulator\scripts\run.ps1 --settings
+.\simulator\scripts\run.ps1 --sound-settings
 .\simulator\scripts\run.ps1 --radar-demo
 .\simulator\scripts\run.ps1 --street-time 07:30
 ```
@@ -140,6 +141,7 @@ ctest --test-dir simulator/build -C RelWithDebInfo --output-on-failure
 | 设置页「街景」 | [早上、中午、下午和夜晚](../docs/使用手册.md#会话街景)随本地时间切换。按会话名定位亮窗，未命名时显示项目名，横滑翻页 |
 | 设置页「离席」 | 「我回来了」进入回顾，选择一项只定位会话。「设置 → 回顾」可继续查看，点「完成」结束 |
 | 设置页「雷达」 | 查看目标，标定座位，开关自动离席。详见[雷达说明](../docs/使用手册.md#毫米波自动离席) |
+| 设置页「声音」 | 拖动音量、切换静音和离席静音，分别设置待确认、出错和本轮结束提醒。每行可试听 Codex 和 Claude 的提示音 |
 | R（使用 `--radar-demo` 时） | 初始模拟有人。确认入座后从主屏按 R，持续约 15 秒无目标会进入离席，再按 R 模拟回座打开回顾。模拟器和设备使用同一 LD2450 帧解析器 |
 | 设置页「主题」 | 查看四种像素预览。点选立即生效，点「返回设置」回到设置首页 |
 | 点击弹层「关闭」或 Esc | 关闭详情。在设置的子页面按 Esc 返回上一级 |
@@ -156,6 +158,8 @@ ctest --test-dir simulator/build -C RelWithDebInfo --output-on-failure
 | 设置首页 | 主题子菜单 |
 | --- | --- |
 | ![时间、街景、离席与常用设置](docs/settings.png) | ![主题预览和当前选择](docs/settings-themes.png) |
+
+用 `--sound-settings` 可直接打开[声音设置](docs/settings-sound.png)。桌面版通过 SDL 播放与设备相同的本地合成音。演示模式可用数字键 3、5、4 触发待确认、出错、本轮结束。实时模式按快照变化提醒。桌面偏好和设备偏好独立保存，同时运行时可在其中一端静音。无窗口模式只渲染界面，不打开音频设备或改写偏好。
 
 时钟底部按电脑本地日期显示 Claude Code 和 Codex 的任务完成数和 Token 用量合计。正常完成一轮计一个任务。Token 取自本机日志记录的输入和输出用量，包含缓存用量。大数字用 `k`（千）或 `m`（百万）缩写，最多保留一位小数。`--` 表示当前日期的数据尚未收到。
 

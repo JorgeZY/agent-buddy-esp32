@@ -1,12 +1,12 @@
 # Agent Desk Windows 刷写工具
 
-**Windows x64 刷写工具 v0.5.1** 每次启动都显示「尚未选择固件」。版本号仅表示工具版本。工具不内置设备固件，也不会自动加载同目录文件或上次方案。未选择文件时可以检测设备、备份整片 Flash。
+**Windows x64 刷写工具 v0.5.2** 每次启动都显示「尚未选择固件」。版本号仅表示工具版本。工具不内置设备固件，也不会自动加载同目录文件或上次方案。未选择文件时可以检测设备、备份整片 Flash。
 
-- [整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-jc4827w543c-windows-x64.zip) 包含刷写工具、独立的 `firmware` 文件夹和桥接。完整解压，保留两个 `_internal` 文件夹，双击根目录的 `AgentDeskFlasher.exe`。
-- [单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/AgentDeskFlasher.exe) 可配合你自己准备的固件使用。启动时会将运行库解压到临时目录。
-- [独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-jc4827w543c-firmware.zip) 适用于 JC4827W543C 4 MB 版，可在「选择固件」中直接打开。
+- [整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/agent-desk-jc4827w543c-windows-x64.zip) 包含刷写工具、独立的 `firmware` 文件夹和桥接。完整解压，保留两个 `_internal` 文件夹，双击根目录的 `AgentDeskFlasher.exe`。
+- [单文件 EXE](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/AgentDeskFlasher.exe) 可配合你自己准备的固件使用。启动时会将运行库解压到临时目录。
+- [独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/agent-desk-jc4827w543c-firmware.zip) 适用于 JC4827W543C 4 MB 版，可在「选择固件」中直接打开。
 
-两种刷写工具均无需另装 Python、Arduino IDE 或 Flash Download Tool。EXE 未做代码签名。公司电脑上请遵守软件和外设管理要求，遇到拦截请让 IT 根据[哈希值](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/SHA256SUMS.txt)和源码核对。以下截图使用模拟端口和示例数据。
+两种刷写工具均无需另装 Python、Arduino IDE 或 Flash Download Tool。EXE 未做代码签名。公司电脑上请遵守软件和外设管理要求，遇到拦截请让 IT 根据[哈希值](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/SHA256SUMS.txt)和源码核对。以下截图使用模拟端口和示例数据。
 
 ![启动时未选择固件，可以先检测设备和备份](images/agent-desk-flasher.png)
 

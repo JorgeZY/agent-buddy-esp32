@@ -565,8 +565,9 @@ void demo_source_play(demo_source_t *source, bool play, uint64_t now)
     source->playing = play;
 }
 
-static void demo_transition(agent_session_t *session, const demo_step_t *step, uint64_t now)
+static void demo_transition(demo_source_t *source, agent_session_t *session, const demo_step_t *step, uint64_t now)
 {
+    if (step->state != session->state) source->sound_events |= desk_sound_event(session->agent, step->state);
     /* A scripted step replaces the fixture's example command and its history. */
     session->tool_count = session->previous_count = session->changed_count = 0;
     session->last_tool[0] = 0;
@@ -580,7 +581,7 @@ void demo_source_tick(demo_source_t *source, agent_model_t *model, uint64_t now)
     for (unsigned i = 0; i < AGENT_SESSION_COUNT; ++i) {
         if (now < source->next_ms[i]) continue;
         source->phase[i] = (source->phase[i] + 1) % STEP_COUNT;
-        demo_transition(&model->sessions[i], &steps[source->phase[i]], now);
+        demo_transition(source, &model->sessions[i], &steps[source->phase[i]], now);
         source->next_ms[i] = now + 5000 + i * 700;
     }
 }
@@ -593,5 +594,5 @@ void demo_source_set_state(demo_source_t *source, agent_model_t *model, agent_st
     source->next_ms[selected] = now + 5000 + selected * 700;
     /* A manually selected state starts a fresh demo interval on resume. */
     if (!source->playing) source->next_ms[selected] -= now - source->paused_ms;
-    demo_transition(&model->sessions[selected], &steps[phase], now);
+    demo_transition(source, &model->sessions[selected], &steps[phase], now);
 }

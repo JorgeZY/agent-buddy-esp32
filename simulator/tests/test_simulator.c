@@ -1176,6 +1176,106 @@ static void claude_capacity(agent_platform_t *platform, agent_ui_t *ui, agent_mo
     agent_ui_set_interaction_callback(ui, NULL, NULL);
 }
 
+typedef struct {
+    desk_sound_command_t last;
+    unsigned plays, stops;
+} sound_capture_t;
+
+static void capture_sound(void *context, desk_sound_command_t command)
+{
+    sound_capture_t *capture = context;
+    capture->last = command;
+    if (command.volume) ++capture->plays;
+    else ++capture->stops;
+}
+
+static void sound_workflow(agent_platform_t *platform, agent_model_t *model)
+{
+    live_source_t source;
+    live_source_init(&source, model, 0);
+    lv_obj_t *screen = lv_screen_active();
+    agent_ui_t *ui = agent_ui_create(screen, model);
+    sound_capture_t capture = {0};
+    CHECK(ui && agent_ui_sound_settings(ui).volume == 25);
+    CHECK(agent_ui_fonts_cover("声音音量静音取消离席事件提醒试听提示音音频不可用待确认出错本轮结束"));
+    click(platform, 450, 19);
+    click_label(platform, screen, "声音");
+    CHECK(has_label(screen, "音频不可用") && !has_label(screen, "空闲时钟"));
+    CHECK(!agent_ui_preview_sound(ui, AGENT_CODEX, DESK_SOUND_DONE));
+    agent_ui_set_sound_callback(ui, capture_sound, &capture);
+    CHECK(has_label(screen, "试听提示音") && has_label(screen, "音量  25%"));
+    for (int k = 0; k < DESK_SOUND_COUNT; ++k) {
+        for (int p = 0; p < AGENT_PROVIDER_COUNT; ++p) {
+            click(platform, 232 + p * 131, 146 + k * 48); /* Include the play icons. */
+            CHECK(capture.plays == (unsigned)(k * 2 + p + 1));
+            CHECK(capture.last.volume == 25 && capture.last.kind == (desk_sound_kind_t)k &&
+                  capture.last.provider == (agent_kind_t)p);
+        }
+        click(platform, 175, 146 + k * 48);
+        CHECK(!(agent_ui_sound_settings(ui).alerts & (1u << k)));
+    }
+    CHECK(!agent_ui_sound_settings(ui).alerts);
+    click_label(platform, screen, "待确认");
+    CHECK(agent_ui_sound_settings(ui).alerts == (1 << DESK_SOUND_WAIT));
+    click(platform, 440, 71);
+    CHECK(agent_ui_sound_settings(ui).volume == 30);
+    click(platform, 132, 71);
+    CHECK(agent_ui_sound_settings(ui).volume == 25);
+    swipe(platform, 230, 71, 400, 71);
+    CHECK(agent_ui_sound_settings(ui).volume == 100);
+    click(platform, 440, 71);
+    CHECK(agent_ui_sound_settings(ui).volume == 100);
+    click(platform, 170, 71);
+    CHECK(!agent_ui_sound_settings(ui).volume && has_label(screen, "音量为 0"));
+    click(platform, 270, 242);
+    CHECK(capture.plays == 6);
+    click(platform, 287, 71);
+    CHECK(agent_ui_sound_settings(ui).volume == 50);
+    click(platform, 270, 242); /* Testing a disabled automatic event is allowed. */
+    CHECK(capture.plays == 7 && capture.last.volume == 50 && capture.last.kind == DESK_SOUND_DONE);
+    click_label(platform, screen, "静音");
+    CHECK(!capture.last.volume && agent_ui_sound_settings(ui).muted && has_label(screen, "已静音"));
+    click(platform, 270, 242);
+    desk_sound_events_t wait = desk_sound_event(AGENT_CLAUDE, AGENT_WAITING);
+    desk_sound_events_t done = desk_sound_event(AGENT_CODEX, AGENT_DONE);
+    agent_ui_queue_sounds(ui, wait);
+    agent_ui_update(ui, 1000, false);
+    CHECK(capture.plays == 7);
+    click_label(platform, screen, "取消静音");
+    click_label(platform, screen, "离席静音  开");
+    CHECK(!agent_ui_sound_settings(ui).quiet_away && agent_ui_sound_settings(ui).volume == 50);
+    click_label(platform, screen, "返回设置");
+    CHECK(has_label(screen, "50%") && has_label(screen, "空闲时钟"));
+    click_label(platform, screen, "50%");
+    CHECK(has_label(screen, "离席静音  关") && !has_label(screen, "空闲时钟"));
+    agent_ui_settings_back(ui);
+    agent_ui_settings_back(ui);
+    CHECK(!agent_ui_settings_visible(ui));
+    agent_ui_queue_sounds(ui, done);
+    agent_ui_update(ui, 2000, false);
+    CHECK(capture.plays == 7); /* No muted backlog, no disabled completion. */
+    agent_ui_set_sound_settings(ui, desk_sound_defaults());
+    agent_ui_queue_sounds(ui, done);
+    agent_ui_update(ui, 3000, false);
+    CHECK(capture.plays == 8 && capture.last.kind == DESK_SOUND_DONE);
+    agent_ui_queue_sounds(ui, wait);
+    agent_ui_update(ui, 3100, false); /* A request can interrupt a completion. */
+    CHECK(capture.plays == 9 && capture.last.kind == DESK_SOUND_WAIT);
+    agent_ui_queue_sounds(ui, wait | done);
+    agent_ui_update(ui, 3200, false);
+    CHECK(capture.plays == 9);
+    click(platform, 450, 19);
+    click_label(platform, screen, "离席");
+    CHECK(agent_ui_page(ui) == DESK_AWAY && !capture.last.volume);
+    agent_ui_queue_sounds(ui, wait);
+    agent_ui_update(ui, 5000, false);
+    CHECK(capture.plays == 9 && !agent_ui_preview_sound(ui, AGENT_CODEX, DESK_SOUND_DONE));
+    click(platform, 235, 238);
+    agent_ui_update(ui, 6000, false);
+    CHECK(capture.plays == 9);
+    agent_ui_destroy(ui);
+}
+
 static void radar_workflow(agent_platform_t *platform, agent_model_t *model)
 {
     live_source_t source;
@@ -2191,6 +2291,7 @@ int main(void)
     clock_behavior(platform, &model);
     dashboard_shortcuts(platform, &model);
     idle_preferences(platform, &model);
+    sound_workflow(platform, &model);
     radar_workflow(platform, &model);
     claude_workflow(platform, &model);
     review_journal(&model);
