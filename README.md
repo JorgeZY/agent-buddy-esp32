@@ -6,11 +6,11 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 ![Agent Desk 桌面模拟器预览](simulator/docs/preview.png)
 
-**[Windows v0.5.1](https://github.com/JorgeZY/agent-buddy-esp32/releases/tag/windows-v0.5.1)**　[下载 Windows x64 整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-jc4827w543c-windows-x64.zip) · [SHA-256 校验清单](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/SHA256SUMS.txt)。本版增加上下文进度条、分时街景和 LD2450 自动离席。使用这些新功能请同时更新屏幕固件和电脑桥接。
+**[Windows v0.5.2](https://github.com/JorgeZY/agent-buddy-esp32/releases/tag/windows-v0.5.2)**　[下载 Windows x64 整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/agent-desk-jc4827w543c-windows-x64.zip) · [SHA-256 校验清单](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/SHA256SUMS.txt)。本版增加 Codex 和 Claude 声音提醒。已使用 v0.5.1 桥接时，只需更新屏幕固件，原有钩子和状态栏配置可保留。
 
-**更新屏幕**　完整解压整合包，退出旧桥接，启动根目录的 `AgentDeskFlasher.exe`。刷写工具不内置固件。点「选择固件」打开下载的整合包原 ZIP 或[独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-jc4827w543c-firmware.zip)。已有相同分区布局的屏幕选「应用升级」，检测设备后再备份并升级。[单文件刷写工具](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/AgentDeskFlasher.exe) 也支持手动导入 BIN、ZIP、JSON 和自定义写入地址。[刷写、备份与恢复](docs/flasher-windows.md)
+**更新屏幕**　完整解压整合包，退出旧桥接，启动根目录的 `AgentDeskFlasher.exe`。刷写工具不内置固件。点「选择固件」打开下载的整合包原 ZIP 或[独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/agent-desk-jc4827w543c-firmware.zip)。已有相同分区布局的屏幕选「应用升级」，检测设备后再备份并升级。[单文件刷写工具](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/AgentDeskFlasher.exe) 也支持手动导入 BIN、ZIP、JSON 和自定义写入地址。[刷写、备份与恢复](docs/flasher-windows.md)
 
-**更新桥接**　[单独下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-bridge-windows-x64.zip) 或使用整合包里的 `agent-desk-bridge`。完整替换旧目录。使用 Claude Code 时，在新目录运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。原有 `statusline.js` 可以保留，桥接默认从本机日志估算上下文。需要显示状态栏上报值时，按[接入说明](docs/bridge-windows.md#保留自己的-statuslinejs)使用随包的脚本，也可[单独下载](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.1/agent-desk-statusline.zip)。
+**首次安装或从更早版本升级桥接**　[单独下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/agent-desk-bridge-windows-x64.zip) 或使用整合包里的 `agent-desk-bridge`。完整替换旧目录。使用 Claude Code 时，在新目录运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。原有 `statusline.js` 可以保留，桥接默认从本机日志估算上下文。需要显示状态栏上报值时，按[接入说明](docs/bridge-windows.md#保留自己的-statuslinejs)使用随包的脚本，也可[单独下载](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.5.2/agent-desk-statusline.zip)。
 
 **换电脑后从 Git 源码运行**　屏幕已运行所需版本时，按[源码桥接步骤](docs/claude-code-live.md#从源码运行桥接)配置新电脑即可。需要更新屏幕时，按[编译和刷写说明](docs/claude-code-live.md#构建设备固件)生成 Agent Desk 镜像。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。
 
@@ -20,6 +20,7 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 - **看进度。** 主面板显示会话名称、本轮耗时和当前动作，像素角色随客户端和状态变化。未命名的会话显示目录名。「本轮结束」表示当前回复结束。会话长时间没有新事件时，耗时会冻结。
 - **查看工具调用。** 点「详情」查看最近一次调用。点「工具记录」浏览 Claude Code 本轮最近五次调用，选中一行查看该次预览。
 - **收起离线会话。** 顶栏的「仅在线」隐藏离线卡片，切回「全部」可找回记录和断线前耗时。
+- **听声音提醒。** 断电后把 8 Ω、2 W 两针无源喇叭接到板背的 `Speak`，在「设置 → 声音」试听 Codex 和 Claude 的待确认、出错、本轮结束提示音。默认音量 25%，离席时自动静音。[接线与声音设置](docs/使用手册.md#声音提醒)
 
 ## 主要使用 Claude Code CLI
 
@@ -75,7 +76,7 @@ flowchart LR
 
 Claude Code 的钩子合并到 `~/.claude/settings.json`，Codex 审批钩子合并到 `~/.codex/hooks.json`。安装会保留其他钩子，首次改写已有文件时生成 `*.agent-desk.bak`。这是用户级配置，注册一次即可覆盖该用户的各个本地项目。钩子记录了 EXE 的绝对路径，移动解压目录后请重新注册一次。[钩子配置说明](docs/claude-code-live.md#windows-首次接入)
 
-新版 Windows 桥接使用原生客户端在后台上报 Claude 状态，只有支持的工具审批和选择题会同步等待用户操作。桥接离线时客户端直接退出。升级后运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。
+新版 Windows 桥接使用原生客户端在后台上报 Claude 状态，只有支持的工具审批和选择题会同步等待用户操作。桥接离线时客户端直接退出。从 v0.5.0 或更早的桥接升级后，运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。
 
 平常的 Codex 进度从本机会话日志获取。Codex 钩子和 Python 兼容入口使用 `127.0.0.1:47824`。桥接用哈希后的会话标识区分会话，从本机的标题记录读取会话名称。工具调用预览经过截断和脱敏。便携版快照默认保存在 `%LOCALAPPDATA%\AgentDesk\desk-live.json`。[数据字段和脱敏范围](docs/claude-code-live.md#数据与范围)
 

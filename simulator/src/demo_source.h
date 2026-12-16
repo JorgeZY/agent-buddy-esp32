@@ -1,12 +1,13 @@
 #ifndef AGENT_DEMO_SOURCE_H
 #define AGENT_DEMO_SOURCE_H
-#include "agent_model.h"
+#include "desk_sound.h"
 
 typedef struct {
     bool playing;
     unsigned phase[AGENT_SESSION_COUNT];
     uint64_t next_ms[AGENT_SESSION_COUNT];
     uint64_t paused_ms;
+    desk_sound_events_t sound_events;
 } demo_source_t;
 
 bool demo_source_load(agent_model_t *model, const char *path, uint64_t now_ms, char *error, size_t capacity);

@@ -7,6 +7,7 @@
 #include <lvgl.h>
 #include <time.h>
 #include "panel_color.h"
+#include "src/desk_speaker.h"
 
 extern "C" {
 #include "src/agent_ui.h"
@@ -68,6 +69,9 @@ uint16_t savedIdleSeconds = AGENT_CLOCK_DEFAULT_SECONDS;
 uint32_t savedLogWindow = DESK_LOG_WINDOW_DEFAULT;
 uint32_t savedRadarSeat = 0;
 bool savedRadarAuto = true;
+bool speakerReady = false;
+uint16_t savedSound = 0, pendingSound = 0;
+uint64_t saveSoundAfter = 0;
 uint64_t nextPreferenceSaveAttempt = 0;
 bool touchReady = false;
 lv_timer_t *touchReadTimer = nullptr;
@@ -333,9 +337,21 @@ void printStatus() {
                 ui ? agent_ui_idle_seconds(ui) : 0U,
                 panelGammaEnabled ? AGENT_PANEL_GAMMA_X100 : 100U, ui && touchReady ? " INTERACTION=1" : "");
   // Keep DESK/1 under the 512-byte limit of existing bridges.
-  Serial.printf(" FW=0.5.1 RADAR=%s RADAR_AUTO=%u RADAR_TARGETS=%u AWAY=%u\n",
+  Serial.printf(" FW=0.5.2 RADAR=%s RADAR_AUTO=%u RADAR_TARGETS=%u AWAY=%u SPK=%u\n",
                 RadarStates[radar.presence], (unsigned)(ui && agent_ui_radar_auto(ui)),
-                (unsigned)radar.targets, (unsigned)(ui && agent_ui_page(ui) == DESK_AWAY));
+                (unsigned)radar.targets, (unsigned)(ui && agent_ui_page(ui) == DESK_AWAY),
+                (unsigned)(speakerError() == ESP_OK));
+}
+
+void reportSound(bool test) {
+  desk_sound_settings_t s = agent_ui_sound_settings(ui);
+  int error = speakerError();
+  bool queued = test && error == ESP_OK && agent_ui_preview_sound(ui, AGENT_CODEX, DESK_SOUND_DONE);
+  Serial.printf("SOUND/1 SPK=%u VOL=%u MUTE=%u WAIT=%u ERROR=%u DONE=%u QUIET_AWAY=%u PLAYS=%lu ERR=%d TEST=%s\n",
+                (unsigned)(error == ESP_OK), (unsigned)s.volume, (unsigned)s.muted,
+                (unsigned)((s.alerts >> DESK_SOUND_WAIT) & 1), (unsigned)((s.alerts >> DESK_SOUND_ERROR) & 1),
+                (unsigned)((s.alerts >> DESK_SOUND_DONE) & 1), (unsigned)s.quiet_away,
+                (unsigned long)speakerPlays(), error, !test ? "none" : queued ? "queued" : "skipped");
 }
 
 void pollRadar(uint64_t now) {
@@ -368,6 +384,10 @@ void handleUsbLine(uint64_t now) {
     serialLine[serialLength] = '\0';
     if (!strcmp(serialLine, "ping")) {
       printStatus();
+    } else if (!strcmp(serialLine, "sound")) {
+      reportSound(false);
+    } else if (!strcmp(serialLine, "sound test")) {
+      reportSound(true);
     } else if (!strcmp(serialLine, "radar")) {
       Serial.printf("RADAR/1 RADAR=%s RADAR_RX=%d RADAR_BAUD=%lu RADAR_BYTES=%lu RADAR_FRAMES=%lu RADAR_TARGETS=%u\n",
                     RadarStates[radar.presence], radarRx, (unsigned long)RadarBaudRates[radarBaudIndex],
@@ -417,6 +437,8 @@ void restorePreferences() {
   savedIdleSeconds = agent_ui_idle_seconds(ui);
   agent_ui_set_log_window(ui, deskPreferences.getUInt("log-window", DESK_LOG_WINDOW_DEFAULT));
   savedLogWindow = agent_ui_log_window(ui);
+  savedSound = pendingSound = deskPreferences.getUShort("sound-v1", desk_sound_pack(desk_sound_defaults()));
+  agent_ui_set_sound_settings(ui, desk_sound_unpack(savedSound));
   savedRadarAuto = deskPreferences.getBool("radar-auto", true);
   agent_ui_set_radar_auto(ui, savedRadarAuto);
   savedRadarSeat = deskPreferences.getUInt("radar-seat", 0);
@@ -428,6 +450,16 @@ void restorePreferences() {
 
 void persistPreferences(uint64_t now) {
   if (!deskPreferencesReady || now < nextPreferenceSaveAttempt) return;
+  // Coalesce a slider drag and save all sound options atomically.
+  uint16_t sound = desk_sound_pack(agent_ui_sound_settings(ui));
+  if (sound != pendingSound) {
+    pendingSound = sound;
+    saveSoundAfter = now + 600;
+  }
+  if (sound != savedSound && now >= saveSoundAfter) {
+    if (deskPreferences.putUShort("sound-v1", sound) == sizeof(sound)) savedSound = sound;
+    else nextPreferenceSaveAttempt = now + PreferenceSaveRetryMs;
+  }
   agent_theme_id_t theme = agent_ui_get_theme(ui);
   if (theme != savedTheme) {
     if (deskPreferences.putUChar("theme", static_cast<uint8_t>(theme)) == sizeof(uint8_t))
@@ -459,6 +491,7 @@ void persistPreferences(uint64_t now) {
 }
 
 void setup() {
+  speakerPinsLow();
   Serial.setRxBufferSize(UsbRxCapacity);
   Serial.setTxTimeoutMs(25);
   Serial.begin(115200);
@@ -508,6 +541,8 @@ void setup() {
   Serial1.setRxBufferSize(1024);
   Serial1.begin(RadarBaudRates[radarBaudIndex], SERIAL_8N1, radarRx, -1);
   nextRadarProbe = nowMs() + RadarProbeIntervalMs;
+  speakerReady = ui && speakerBegin();
+  if (speakerReady) agent_ui_set_sound_callback(ui, speakerSubmit, nullptr);
   printStatus();
 }
 
@@ -531,6 +566,12 @@ void loop() {
   static uint64_t nextUpdate = 0;
   if (now >= nextUpdate) {
     updateClock(now);
+    if (speakerReady && speakerError() != ESP_OK) {
+      speakerReady = false;
+      agent_ui_set_sound_callback(ui, nullptr, nullptr);
+    }
+    agent_ui_queue_sounds(ui, live.sound_events);
+    live.sound_events = 0;
     agent_ui_radar_sample(ui, radar.presence, radar.points, radar.targets);
     agent_ui_update(ui, now, false);
     nextUpdate = now + (agent_ui_clock_visible(ui) ? 32 : 60);

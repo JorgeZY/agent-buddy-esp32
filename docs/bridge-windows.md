@@ -1,4 +1,4 @@
-# Windows Agent Desk 桥接包 v0.5.1
+# Windows Agent Desk 桥接包 v0.5.2
 
 这个 Windows x64 便携包自带 Python 运行环境，把本机 Codex 和 Claude Code 会话状态通过 USB 发送到 JC4827W543C。请先准备已刷入 Agent Desk 固件的设备、USB 数据线，以及平时使用的 Codex 或 Claude Code。桌面预览见[模拟器文档](../simulator/README.md)，设备固件见[真机接入说明](claude-code-live.md#jc4827w543c-真机)。
 
@@ -22,7 +22,9 @@
 
 如果只需要配置 Claude Code，执行 `.\AgentDeskBridge.exe --install-claude-hooks`，然后重启 Claude Code。用户级钩子覆盖所有项目，无需逐个配置。启动桥接后，直接在日常终端运行 `claude`。
 
-**从旧版升级时，即使路径不变，也要重新注册一次。** 退出旧桥接，替换整个 `agent-desk-bridge` 文件夹，再在新文件夹里执行上面的命令。如果同时移动了 Codex 用的桥接程序，请改用 `--install-user-hooks` 更新两边的路径。要使用本版的新界面和毫米波自动离席，请同时更新 v0.5.1 固件。
+**已经在用 v0.5.1 桥接时，只需更新屏幕固件。** v0.5.2 的声音提醒由设备本地合成。保留原有桥接和钩子即可，在屏幕的「设置 → 声音」中试听和调整音量。
+
+**从 v0.5.0 或更早的桥接升级时**，退出旧桥接，替换整个 `agent-desk-bridge` 文件夹。在新文件夹里执行上面的命令并重启 Claude Code。如果同时移动了 Codex 用的桥接程序，请改用 `--install-user-hooks` 更新两边的路径。
 
 `AgentDeskHook.exe` 由 Claude 自动启动。普通状态在后台上报。`Read`、`Grep`、`Glob` 复用本机日志和完成事件，每次少启动一个进程。`Stop` 和 `SessionEnd` 在退出前完成本机投递。只有支持的工具审批和选择题会等待屏幕操作。关闭桥接后，客户端会跳过上报，审批和问答交回终端。再次启动桥接后，下一个事件会自动接入。请将新版桥接和原生程序配套使用。
 

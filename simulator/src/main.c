@@ -73,7 +73,7 @@ static void usage(const char *name)
 {
     printf("Usage: %s [--scale 1|2] [--auto] [--state STATE] [--session N]\n"
            "       [--headless] [--snapshot FILE.ppm] [--duration SECONDS]\n"
-           "       [--details | --settings | --street-time HH:MM]\n"
+           "       [--details | --settings | --sound-settings | --street-time HH:MM]\n"
            "       [--fixture FILE.json | --live-file SNAPSHOT.json]\n"
            "       [--theme default|orange|tabby|panda] [--radar-demo]\n"
            "       [--animation-frame N] (headless demo snapshot only)\n"
@@ -121,7 +121,7 @@ static bool number(const char *text, unsigned long minimum, unsigned long maximu
 
 int main(int argc, char **argv)
 {
-    bool headless = false, autoplay = false, details = false, settings = false;
+    bool headless = false, autoplay = false, details = false, settings = false, sound_settings = false;
     bool override_state = false, override_theme = false;
     unsigned long scale = 2, duration = 0, session = 1, animation_frame = 0;
     bool fixed_animation = false, radar_demo = false;
@@ -138,6 +138,7 @@ int main(int argc, char **argv)
         else if (!strcmp(arg, "--radar-demo")) radar_demo = true;
         else if (!strcmp(arg, "--details")) details = true;
         else if (!strcmp(arg, "--settings")) settings = true;
+        else if (!strcmp(arg, "--sound-settings")) sound_settings = true;
         else if (i + 1 < argc && !strcmp(arg, "--street-time") && parse_street_time(argv[i+1], &street_time)) ++i;
         else if (i + 1 < argc && !strcmp(arg, "--theme") && parse_theme(argv[i+1], &theme)) {
             override_theme = true; ++i;
@@ -158,8 +159,8 @@ int main(int argc, char **argv)
     if (headless && !snapshot && !duration) {
         fprintf(stderr, "--headless needs --snapshot FILE.ppm or --duration SECONDS\n"); return 2;
     }
-    if ((details && settings) || (street_time >= 0 && (details || settings))) {
-        fprintf(stderr, "Choose only one of --details, --settings and --street-time\n"); return 2;
+    if (details + settings + sound_settings + (street_time >= 0) > 1) {
+        fprintf(stderr, "Choose only one of --details, --settings, --sound-settings and --street-time\n"); return 2;
     }
     if (live_path && (custom_fixture || autoplay || override_state)) {
         fprintf(stderr, "--live-file cannot be combined with demo fixture/state/auto options\n"); return 2;
@@ -188,6 +189,7 @@ int main(int argc, char **argv)
     app.model.selected = session - 1;
     demo_source_init(&app.source, &app.model, tick_origin);
     if (override_state) demo_source_set_state(&app.source, &app.model, state, tick_origin);
+    app.source.sound_events = 0;
     demo_source_play(&app.source, autoplay, tick_origin);
     lv_init();
     lv_tick_set_cb(tick_ms);
@@ -199,8 +201,14 @@ int main(int argc, char **argv)
     agent_ui_set_theme(app.ui, theme);
     agent_ui_set_idle_seconds(app.ui, agent_platform_load_idle_seconds(platform, AGENT_CLOCK_DEFAULT_SECONDS));
     unsigned idle_seconds = agent_ui_idle_seconds(app.ui);
+    agent_ui_set_sound_settings(app.ui, agent_platform_load_sound(platform));
+    uint16_t saved_sound = desk_sound_pack(agent_ui_sound_settings(app.ui)), pending_sound = saved_sound;
+    uint64_t save_sound_after = 0;
+    bool sound_save_failed = false;
+    if (agent_platform_sound_ready(platform)) agent_ui_set_sound_callback(app.ui, agent_platform_sound, platform);
     agent_ui_details(app.ui, details);
     agent_ui_settings(app.ui, settings);
+    if (sound_settings) agent_ui_open_sound(app.ui);
     if (street_time >= 0) {
         time_t current = time(NULL);
         const struct tm *today = current == (time_t)-1 ? NULL : localtime(&current);
@@ -241,6 +249,9 @@ int main(int argc, char **argv)
             next_radar = now + 100;
         }
         if (now >= next_ui) {
+            desk_sound_events_t *events = live_path ? &app.live_source.sound_events : &app.source.sound_events;
+            agent_ui_queue_sounds(app.ui, *events);
+            *events = 0;
             time_t local_second = time(NULL);
             if (street_time >= 0 && agent_ui_page(app.ui) != DESK_CITY) street_time = -1;
             if (street_time < 0 && local_second != clock_second) {
@@ -251,6 +262,24 @@ int main(int argc, char **argv)
             next_ui = now + 32;
         }
         lv_timer_handler();
+        if (!headless) {
+            desk_sound_settings_t sound = agent_ui_sound_settings(app.ui);
+            uint16_t packed = desk_sound_pack(sound);
+            if (packed != pending_sound) {
+                pending_sound = packed;
+                save_sound_after = now + 600;
+            }
+            if (pending_sound != saved_sound && now >= save_sound_after) {
+                if (agent_platform_save_sound(platform, sound)) {
+                    saved_sound = pending_sound;
+                    sound_save_failed = false;
+                } else {
+                    if (!sound_save_failed) fputs("Unable to save the sound preference. Retrying.\n", stderr);
+                    sound_save_failed = true;
+                    save_sound_after = now + 3000;
+                }
+            }
+        }
         agent_platform_present(platform);
         if (now >= next_metrics) {
             lv_mem_monitor_t memory;
@@ -270,6 +299,9 @@ int main(int argc, char **argv)
         if (agent_platform_snapshot(platform, snapshot)) printf("Snapshot: %s (480x272 PPM)\n", snapshot);
         else { fprintf(stderr, "Cannot write snapshot: %s\n", snapshot); result = 1; }
     }
+    desk_sound_settings_t final_sound = agent_ui_sound_settings(app.ui);
+    if (!headless && desk_sound_pack(final_sound) != saved_sound && !agent_platform_save_sound(platform, final_sound))
+        fputs("Unable to save the sound preference.\n", stderr);
     agent_ui_destroy(app.ui);
     agent_platform_destroy(platform);
     lv_deinit();

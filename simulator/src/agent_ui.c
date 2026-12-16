@@ -164,6 +164,19 @@ typedef struct {
 } ui_button_t;
 
 typedef struct {
+    lv_obj_t *page, *icon, *summary, *volume, *slider, *heading, *hint;
+    ui_button_t entry, mute, away, minus, plus;
+    ui_button_t alerts[DESK_SOUND_COUNT], preview[DESK_SOUND_COUNT][AGENT_PROVIDER_COUNT];
+    lv_obj_t *enabled[DESK_SOUND_COUNT], *stripe[DESK_SOUND_COUNT];
+    desk_sound_settings_t settings;
+    desk_sound_events_t events;
+    agent_sound_callback_t callback;
+    void *context;
+    uint64_t quiet_until;
+    desk_sound_kind_t last;
+} sound_view_t;
+
+typedef struct {
     lv_obj_t *view, *title, *status, *plot, *scale[3], *summary;
     lv_obj_t *target_count, *target_position, *seat_status, *hint;
     ui_button_t back, toggle, calibrate, reset;
@@ -282,6 +295,7 @@ struct agent_ui {
     clock_card_t clock_cards[2];
     clock_metric_t clock_completed, clock_tokens;
     theme_card_t theme_cards[AGENT_THEME_COUNT];
+    sound_view_t sound;
     radar_view_t radar;
     token_history_view_t token_history;
     interaction_view_t interaction;
@@ -677,6 +691,8 @@ static void apply_radar_theme(radar_view_t *view, const agent_theme_t *theme)
                     agent_theme_mix(theme->brand, theme->panel, 70), LV_STATE_CHECKED);
 }
 
+static void apply_sound_theme(sound_view_t *view, const agent_theme_t *theme);
+
 static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
 {
     uint32_t accent = agent_theme_mix(theme->brand, theme->text, 168);
@@ -813,6 +829,7 @@ static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
         set_color(tile->text, theme->text);
     }
     apply_history_theme(&ui->token_history, theme);
+    apply_sound_theme(&ui->sound, theme);
     apply_radar_theme(&ui->radar, theme);
     apply_interaction_theme(ui);
     apply_clock_theme(ui);
@@ -977,6 +994,8 @@ static void leave_view(void *owner, size_t selected)
 
 static void open_view(agent_ui_t *ui, desk_page_t page)
 {
+    if (page == DESK_AWAY && ui->sound.settings.quiet_away && ui->sound.callback)
+        ui->sound.callback(ui->sound.context, (desk_sound_command_t){0});
     ui->clock_idle_counting = false;
     set_visible(ui->robot, false);
     set_visible(ui->root, false);
@@ -2506,21 +2525,235 @@ static void refresh_radar(radar_view_t *view)
     lv_obj_invalidate(view->plot);
 }
 
+static const agent_state_t sound_states[DESK_SOUND_COUNT] = {
+    [DESK_SOUND_WAIT] = AGENT_WAITING, [DESK_SOUND_ERROR] = AGENT_ERROR, [DESK_SOUND_DONE] = AGENT_DONE
+};
+
+static void apply_sound_button(ui_button_t *button, const agent_theme_t *theme, uint32_t tint)
+{
+    set_bg(button->body, theme->panel);
+    border(button->body, theme->edge);
+    set_color(button->text, theme->text);
+    set_style_color(button->body, LV_STYLE_BG_COLOR, agent_theme_mix(tint, theme->panel, 52), LV_STATE_CHECKED);
+    set_style_color(button->body, LV_STYLE_BORDER_COLOR, tint, LV_STATE_CHECKED);
+    set_style_color(button->body, LV_STYLE_BG_COLOR, agent_theme_mix(tint, theme->panel, 92), LV_STATE_PRESSED);
+}
+
+static void apply_sound_theme(sound_view_t *view, const agent_theme_t *theme)
+{
+    uint32_t accent = agent_theme_mix(theme->brand, theme->text, 168);
+    set_bg(view->page, theme->background);
+    set_color(view->icon, accent);
+    set_color(view->summary, theme->muted);
+    set_color(view->volume, theme->text);
+    set_color(view->heading, theme->muted);
+    set_color(view->hint, theme->muted);
+    ui_button_t *buttons[] = {&view->entry, &view->mute, &view->away, &view->minus, &view->plus};
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i)
+        apply_sound_button(buttons[i], theme, theme->brand);
+    set_bg(view->slider, theme->edge);
+    set_style_color(view->slider, LV_STYLE_BG_COLOR, theme->brand, LV_PART_INDICATOR);
+    set_style_color(view->slider, LV_STYLE_BG_COLOR, accent, LV_PART_KNOB);
+    for (int k = 0; k < DESK_SOUND_COUNT; ++k) {
+        uint32_t tint = agent_theme_palette_state_color(theme, sound_states[k]);
+        apply_sound_button(&view->alerts[k], theme, tint);
+        set_bg(view->stripe[k], tint);
+        set_color(view->enabled[k], theme->muted);
+        set_style_color(view->enabled[k], LV_STYLE_TEXT_COLOR, tint, LV_STATE_CHECKED);
+        for (int p = 0; p < AGENT_PROVIDER_COUNT; ++p)
+            apply_sound_button(&view->preview[k][p], theme, agent_theme_get((agent_kind_t)p)->brand);
+    }
+}
+
+static void refresh_sound(sound_view_t *view)
+{
+    desk_sound_settings_t s = view->settings;
+    bool silent = s.muted || !s.volume;
+    char text[32];
+    snprintf(text, sizeof(text), "%u%%", (unsigned)s.volume);
+    set_text(view->summary, s.muted ? "静音" : text);
+    set_text(view->icon, silent ? LV_SYMBOL_MUTE : s.volume > 50 ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_VOLUME_MID);
+    snprintf(text, sizeof(text), "音量  %u%%", (unsigned)s.volume);
+    set_text(view->volume, text);
+    lv_slider_set_value(view->slider, s.volume, LV_ANIM_OFF);
+    lv_obj_set_state(view->minus.body, LV_STATE_DISABLED, !s.volume);
+    lv_obj_set_state(view->plus.body, LV_STATE_DISABLED, s.volume == 100);
+    set_text(view->mute.text, s.muted ? "取消静音" : "静音");
+    lv_obj_set_state(view->mute.body, LV_STATE_CHECKED, s.muted);
+    set_text(view->away.text, s.quiet_away ? "离席静音  开" : "离席静音  关");
+    lv_obj_set_state(view->away.body, LV_STATE_CHECKED, s.quiet_away);
+    set_text(view->hint, !view->callback ? "音频不可用" : s.muted ? "已静音" :
+             !s.volume ? "音量为 0" : "试听提示音");
+    for (int k = 0; k < DESK_SOUND_COUNT; ++k) {
+        bool enabled = (s.alerts & (1u << k)) != 0;
+        set_text(view->enabled[k], enabled ? "开" : "关");
+        lv_obj_set_state(view->enabled[k], LV_STATE_CHECKED, enabled);
+        lv_obj_set_state(view->alerts[k].body, LV_STATE_CHECKED, enabled);
+        for (int p = 0; p < AGENT_PROVIDER_COUNT; ++p)
+            lv_obj_set_state(view->preview[k][p].body, LV_STATE_DISABLED, silent || !view->callback);
+    }
+}
+
+void agent_ui_set_sound_callback(agent_ui_t *ui, agent_sound_callback_t callback, void *context)
+{
+    ui->sound.callback = callback;
+    ui->sound.context = context;
+    refresh_sound(&ui->sound);
+}
+
+void agent_ui_set_sound_settings(agent_ui_t *ui, desk_sound_settings_t settings)
+{
+    sound_view_t *view = &ui->sound;
+    settings = desk_sound_unpack(desk_sound_pack(settings));
+    if (view->callback && (settings.muted || settings.volume < view->settings.volume))
+        view->callback(view->context, (desk_sound_command_t){0});
+    view->settings = settings;
+    refresh_sound(view);
+}
+
+desk_sound_settings_t agent_ui_sound_settings(const agent_ui_t *ui)
+{
+    return ui->sound.settings;
+}
+
+bool agent_ui_preview_sound(agent_ui_t *ui, agent_kind_t provider, desk_sound_kind_t kind)
+{
+    sound_view_t *view = &ui->sound;
+    desk_sound_settings_t s = view->settings;
+    if (!view->callback || s.muted || !s.volume || (s.quiet_away && agent_ui_page(ui) == DESK_AWAY) ||
+        (unsigned)provider >= AGENT_PROVIDER_COUNT || (unsigned)kind >= DESK_SOUND_COUNT) return false;
+    view->callback(view->context, (desk_sound_command_t){kind, provider, s.volume});
+    return true;
+}
+
+void agent_ui_queue_sounds(agent_ui_t *ui, desk_sound_events_t events)
+{
+    ui->sound.events |= events;
+}
+
+static void play_notifications(agent_ui_t *ui, bool away)
+{
+    sound_view_t *view = &ui->sound;
+    if (!view->events) return;
+    desk_sound_command_t command = desk_sound_choose(view->events, view->settings, away);
+    view->events = 0; /* Never replay suppressed events on unmute or return. */
+    if (!command.volume || !view->callback ||
+        (ui->now_ms < view->quiet_until && command.kind >= view->last)) return;
+    view->callback(view->context, command);
+    view->last = command.kind;
+    view->quiet_until = ui->now_ms + 750;
+}
+
+static void on_sound_control(lv_event_t *event)
+{
+    agent_ui_t *ui = lv_event_get_user_data(event);
+    sound_view_t *view = &ui->sound;
+    lv_obj_t *target = lv_event_get_target(event);
+    desk_sound_settings_t s = view->settings;
+    if (target == view->entry.body) {
+        agent_ui_open_sound(ui);
+        return;
+    }
+    if (target == view->mute.body) s.muted = !s.muted;
+    else if (target == view->away.body) s.quiet_away = !s.quiet_away;
+    else if (target == view->minus.body) s.volume = s.volume > 5 ? s.volume - 5 : 0;
+    else if (target == view->plus.body) s.volume = s.volume < 95 ? s.volume + 5 : 100;
+    else if (target == view->slider) s.volume = (uint8_t)lv_slider_get_value(view->slider);
+    else {
+        for (int k = 0; k < DESK_SOUND_COUNT; ++k) {
+            if (target == view->alerts[k].body) s.alerts ^= 1u << k;
+            for (int p = 0; p < AGENT_PROVIDER_COUNT; ++p) {
+                if (target != view->preview[k][p].body) continue;
+                agent_ui_preview_sound(ui, (agent_kind_t)p, (desk_sound_kind_t)k);
+                return;
+            }
+        }
+    }
+    agent_ui_set_sound_settings(ui, s);
+}
+
+static void create_sound_view(agent_ui_t *ui)
+{
+    sound_view_t *v = &ui->sound;
+    v->settings = desk_sound_defaults();
+    settings_button(ui, ui->settings, &v->entry, 218, 8, 138, "声音", on_sound_control);
+    lv_obj_align(v->entry.text, LV_ALIGN_LEFT_MID, 38, BUTTON_TEXT_Y_OFFSET);
+    v->icon = label(v->entry.body, 0, 0, LV_SIZE_CONTENT, LV_FONT_DEFAULT, TEXT, "");
+    v->summary = label(v->entry.body, 0, 0, LV_SIZE_CONTENT, &agent_font_16, TEXT, "");
+    lv_obj_align(v->icon, LV_ALIGN_LEFT_MID, 13, 0);
+    lv_obj_align(v->summary, LV_ALIGN_RIGHT_MID, -12, BUTTON_TEXT_Y_OFFSET);
+    settings_button(ui, ui->settings, &v->away, 126, 8, 126, "", on_sound_control);
+    settings_button(ui, ui->settings, &v->mute, 260, 8, 96, "", on_sound_control);
+
+    v->page = box(ui->settings, 0, 52, 480, 220, BG);
+    v->volume = label(v->page, 16, 9, 92, &agent_font_16, TEXT, "");
+    create_button(ui, &v->minus, v->page, 110, 0, 44, 40, LV_FONT_DEFAULT, LV_SYMBOL_MINUS, on_sound_control);
+    create_button(ui, &v->plus, v->page, 420, 0, 44, 40, LV_FONT_DEFAULT, LV_SYMBOL_PLUS, on_sound_control);
+    v->slider = lv_slider_create(v->page);
+    lv_obj_remove_style_all(v->slider);
+    lv_obj_set_pos(v->slider, 174, 15);
+    lv_obj_set_size(v->slider, 226, 10);
+    lv_obj_set_ext_click_area(v->slider, 14);
+    lv_slider_set_range(v->slider, 0, 100);
+    lv_obj_set_style_pad_all(v->slider, 6, LV_PART_KNOB);
+    const lv_style_selector_t parts[] = {LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_KNOB};
+    for (size_t i = 0; i < 3; ++i) {
+        lv_obj_set_style_radius(v->slider, 4, parts[i]);
+        lv_obj_set_style_bg_opa(v->slider, LV_OPA_COVER, parts[i]);
+    }
+    lv_obj_add_event_cb(v->slider, on_sound_control, LV_EVENT_VALUE_CHANGED, ui);
+    v->heading = label(v->page, 16, 47, 180, &agent_font_16, MUTED, "事件提醒");
+    v->hint = label(v->page, 210, 47, 250, &agent_font_16, MUTED, "");
+    for (int k = 0; k < DESK_SOUND_COUNT; ++k) {
+        int y = 74 + 48 * k;
+        ui_button_t *toggle = &v->alerts[k];
+        const char *name = k == DESK_SOUND_DONE ? "本轮结束" : agent_state_short(sound_states[k]);
+        create_button(ui, toggle, v->page, 16, y, 184, 41, &agent_font_16, name, on_sound_control);
+        lv_obj_align(toggle->text, LV_ALIGN_LEFT_MID, 26, BUTTON_TEXT_Y_OFFSET);
+        v->stripe[k] = box(toggle->body, 12, 11, 4, 17, TEXT);
+        v->enabled[k] = label(toggle->body, 0, 0, LV_SIZE_CONTENT, &agent_font_16, MUTED, "");
+        lv_obj_align(v->enabled[k], LV_ALIGN_RIGHT_MID, -15, BUTTON_TEXT_Y_OFFSET);
+        for (int p = 0; p < AGENT_PROVIDER_COUNT; ++p) {
+            ui_button_t *button = &v->preview[k][p];
+            create_button(ui, button, v->page, 210 + p * 131, y, 123, 41, &agent_font_16,
+                          p == AGENT_CODEX ? "Codex" : "Claude", on_sound_control);
+            lv_obj_align(button->text, LV_ALIGN_CENTER, 9, BUTTON_TEXT_Y_OFFSET);
+            lv_obj_t *play = label(button->body, 0, 0, LV_SIZE_CONTENT, LV_FONT_DEFAULT,
+                                   p == AGENT_CODEX ? 0x91B9FF : 0xFFA781, LV_SYMBOL_PLAY);
+            lv_obj_align(play, LV_ALIGN_LEFT_MID, 21, 0);
+        }
+    }
+    refresh_sound(v);
+}
+
 /* Only one settings body is visible. In particular the large theme cards
  * must never receive taps intended for the shortcuts underneath them. */
 static void settings_page(agent_ui_t *ui, lv_obj_t *page)
 {
     bool radar = page == ui->radar.view;
+    bool sound = page == ui->sound.page;
+    bool submenu = page == ui->theme_page || sound;
+    set_visible(ui->sound.entry.body, page == ui->settings_menu);
+    set_visible(ui->sound.page, sound);
+    set_visible(ui->sound.away.body, sound);
+    set_visible(ui->sound.mute.body, sound);
     set_visible(ui->settings_menu, page == ui->settings_menu);
     set_visible(ui->theme_page, page == ui->theme_page);
     set_visible(ui->radar.view, radar);
     set_visible(ui->settings_mark, !radar);
     set_visible(ui->settings_title, !radar);
     set_visible(ui->settings_back, !radar);
-    set_text(ui->settings_title, page == ui->theme_page ? "主题" : "设置");
-    set_text(ui->settings_back_text, page == ui->theme_page ? "返回设置" : "返回");
-    lv_obj_align(ui->settings_back_arrow, LV_ALIGN_CENTER, page == ui->theme_page ? -32 : -18, 0);
+    set_text(ui->settings_title, sound ? "声音" : page == ui->theme_page ? "主题" : "设置");
+    set_text(ui->settings_back_text, submenu ? "返回设置" : "返回");
+    lv_obj_align(ui->settings_back_arrow, LV_ALIGN_CENTER, submenu ? -32 : -18, 0);
     if (radar) refresh_radar(&ui->radar);
+}
+
+void agent_ui_open_sound(agent_ui_t *ui)
+{
+    if (agent_ui_page(ui) != DESK_HOME) return;
+    agent_ui_settings(ui, true);
+    settings_page(ui, ui->sound.page);
 }
 
 static void on_settings_page(lv_event_t *event)
@@ -2682,6 +2915,7 @@ static void create_settings(agent_ui_t *ui, lv_obj_t *parent)
     clickable(ui->settings_back, on_settings_back, ui);
 
     create_settings_menu(ui);
+    create_sound_view(ui);
     create_theme_page(ui);
     create_token_history(ui, parent);
     create_radar_view(ui);
@@ -3751,6 +3985,7 @@ void agent_ui_update(agent_ui_t *ui, uint64_t now, bool playing)
     ui->now_ms = now;
     ui->playing = playing;
     update_radar_mode(ui);
+    play_notifications(ui, desk_views_page(ui->views) == DESK_AWAY);
     if (desk_views_page(ui->views) != DESK_HOME) {
         desk_views_update(ui->views, now, current_minute(ui), lv_label_get_text(ui->clock_date), ui->theme);
         /* Freeze the journal only after including this frame and its time.

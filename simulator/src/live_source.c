@@ -48,6 +48,7 @@ bool live_source_expire(live_source_t *source, agent_model_t *model, uint64_t no
     memset(model->interactions, 0, model->interaction_count * sizeof(*model->interactions));
     model->interaction_count = 0;
     source->stale = true;
+    source->sound_events = 0;
     return true;
 }
 
@@ -81,6 +82,11 @@ bool live_source_accept(live_source_t *source, agent_model_t *model, agent_model
         }
     }
     expire_interactions(incoming, now);
+    /* Compare the two existing buffers before replacing the stable model.
+     * Startup and recovery after a lost lease only establish a baseline. */
+    if (source->has_snapshot && !source->stale && now < source->expires_ms)
+        source->sound_events |= desk_sound_changes(model, incoming, now);
+    else source->sound_events = 0;
     /* The UI holds a stable model pointer. Avoid copying unused slots from
      * the scratch buffer on every heartbeat, and clear slots that just left. */
     memcpy(model->sessions, incoming->sessions, count * sizeof(*model->sessions));

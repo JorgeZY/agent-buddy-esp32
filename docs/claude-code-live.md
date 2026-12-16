@@ -80,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-agent-desk-hoo
 
 ### 上下文状态栏
 
-升级后重新执行 `--install-claude-hooks`，再重启 Claude Code。点在线会话右上角的「上下文」即可查看。安装器不会添加新的状态栏进程，已有的自定义 `statusLine` 原样保留。旧版由 Agent Desk 注册的状态栏随升级更新路径和端口。
+从 v0.5.0 或更早的桥接升级后，重新执行 `--install-claude-hooks`，再重启 Claude Code。点在线会话右上角的「上下文」即可查看。安装器不会添加新的状态栏进程，已有的自定义 `statusLine` 原样保留。旧版由 Agent Desk 注册的状态栏随升级更新路径和端口。
 
 **默认读取本机日志。** 桥接复用每日用量统计的读取位置，在 `$CLAUDE_CONFIG_DIR/projects/*/*.jsonl` 里按主会话和当前轮次匹配记录。默认配置目录为 `~/.claude`。沿用统计线程约 5 秒一次的检查周期，只在已经读到新记录时取样。首次扫描可能需要更长时间。文件未变时不重读正文，遇到未写完的行会等待续写。这个过程不改写日志、不调用模型，也不增加任何 Claude 钩子。
 
@@ -135,6 +135,20 @@ Claude Code 与 Codex 始终共用一个列表。左滑主卡选中下一条可�
 USB 桥接同步电脑的本地时间与时区，设备在保持供电时可以继续走时。设备重启后的首次同步前显示 `--:--`。
 
 时钟底部合计当天正常结束的 Codex 和 Claude Code 会话轮次，以及本机日志记录的输入和输出 Token 用量（含缓存）。桥接按电脑本地日期归集并对重复记录去重。
+
+### 声音诊断
+
+v0.5.2 固件使用 JC4827W543C 的[板载 NS4168 和 P7 喇叭接口](https://github.com/78/xiaozhi-esp32/blob/main/main/boards/guition/jc4827w543/README.md)。I²S 输出使用 GPIO42、GPIO2、GPIO41，依次为 BCLK、LRCK、DOUT，16 kHz、32 位左声道。设备本地合成[提示音](使用手册.md#声音提醒)，复用现有会话快照和 Claude 请求标识。USB 不传输音频。
+
+桥接运行时可查 `http://127.0.0.1:47824/device` 中的 `SPK=1`。这只说明数字音频输出已启动。若要直接调试，先退出占用端口的桥接，用串口终端打开对应 COM 口，选择 115200，按行发送以下小写命令。
+
+| 命令 | 返回内容 |
+| --- | --- |
+| `ping` | `DESK/1` 中的 `FW=0.5.2` 和 `SPK`。缺少这两个标记时检查固件版本。 |
+| `sound` | `SOUND/1` 报告音量 `VOL`、总静音 `MUTE`、三类开关 `WAIT` / `ERROR` / `DONE`、离席静音 `QUIET_AWAY`、播放计数 `PLAYS` 和驱动错误码 `ERR`。正常为 `SPK=1 ERR=0`。 |
+| `sound test` | 用当前音量试听 Codex 本轮结束音。`TEST=queued` 表示已提交，`TEST=skipped` 表示音量为 0、被静音或驱动不可用。稍后再发 `sound` 检查 `PLAYS` 是否增加。 |
+
+如果输出计数增加却没有声音，断电后检查 `Speak` 插头、线序和喇叭。测试后关闭串口终端再启动桥接。
 
 ### 构建设备固件
 
@@ -211,7 +225,7 @@ Codex 的审批通过用户级 `PermissionRequest` 钩子接入。首次在 Code
 
 Claude 通过 `command` 和 `args` 直接启动 `AgentDeskHook.exe`。普通状态由[后台钩子](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background)上报。原生客户端的 `Stop`、`SessionEnd` 在返回前完成本机投递，以降低 `claude -p` 退出时丢失结束事件的概率。这两项不等待设备，也不返回决定。只有 `PermissionRequest` 匹配五种受支持的审批工具，以及 `PreToolUse` 匹配 `AskUserQuestion` 时，才会额外运行同步的 `--interaction` 钩子。它们等待屏幕提交，未连接设备或无法显示时直接交回终端。
 
-升级时先退出旧桥接，使用新版桥接重新执行 `--install-claude-hooks` 并重启 Claude Code。安装器会替换旧的 Agent Desk 条目并去重，保留其他钩子和自定义状态栏。原生客户端和新版桥接配套使用。桥接离线时客户端直接退出，不尝试 TCP 连接。重新启动桥接后，下一个事件会自动接入，离线期间的事件不会补发。异步钩子在 `claude -p` 退出时可能被 CLI 取消，最后一条事件不保证送达。
+从 v0.5.0 或更早的桥接升级时，先退出旧桥接，使用新版桥接重新执行 `--install-claude-hooks` 并重启 Claude Code。安装器会替换旧的 Agent Desk 条目并去重，保留其他钩子和自定义状态栏。原生客户端和新版桥接配套使用。桥接离线时客户端直接退出，不尝试 TCP 连接。重新启动桥接后，下一个事件会自动接入，离线期间的事件不会补发。异步钩子在 `claude -p` 退出时可能被 CLI 取消，最后一条事件不保证送达。
 
 | 事件 | 显示状态 |
 | --- | --- |
@@ -270,7 +284,7 @@ Windows 原生钩子会排除提示词、工具输出和日志路径等无关字
 
 HTTP 服务只绑定 `127.0.0.1:47824`，拒绝带浏览器 Origin 的请求，限制请求大小。`GET /status` 返回同一快照结构，`POST /hook` 接收标准化元数据，`POST /context` 接收匿名会话标识和上下文已用百分比。Claude 交互钩子与桥接使用用户目录中的临时密钥签署请求和回执。选择题内容和审批表单只留在桥接内存，并通过 USB 发给设备。设备提交按一次性请求 ID 回传。
 
-原有硬件桥接 `agent_bridge.py` 的 `47823` 端口和配置保持独立。新版桌面启动器不会触发串口扫描、声音播放、键鼠检测或配额服务。
+原有硬件桥接 `agent_bridge.py` 的 `47823` 端口和配置保持独立。Agent Desk 的提示音由屏幕或桌面模拟器各自播放。新版桌面启动器不会启用原版的串口扫描、语音、键鼠检测或配额服务。
 
 快照协议使用 UTF-8，无 BOM：
 

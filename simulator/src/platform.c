@@ -23,6 +23,8 @@ struct agent_platform {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
+    SDL_AudioDeviceID audio;
+    desk_sound_synth_t synth;
 #endif
 };
 
@@ -67,6 +69,51 @@ static void read_pointer(lv_indev_t *indev, lv_indev_data_t *data)
     data->state = platform->pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
+#ifdef AGENT_SIM_SDL
+static void render_audio(void *context, Uint8 *stream, int bytes)
+{
+    agent_platform_t *p = context;
+    desk_sound_render(&p->synth, (int16_t *)stream, (size_t)bytes / sizeof(int16_t));
+}
+
+static void open_audio(agent_platform_t *p)
+{
+    SDL_AudioSpec spec = {0};
+    spec.freq = DESK_SOUND_RATE;
+    spec.channels = 1;
+    spec.format = AUDIO_S16SYS;
+    spec.samples = 256;
+    spec.callback = render_audio;
+    spec.userdata = p;
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+        p->audio = SDL_OpenAudioDevice(NULL, 0, &spec, NULL, 0);
+    if (p->audio) SDL_PauseAudioDevice(p->audio, 0);
+    else fprintf(stderr, "Sound unavailable: %s\n", SDL_GetError());
+}
+#endif
+
+bool agent_platform_sound_ready(const agent_platform_t *p)
+{
+#ifdef AGENT_SIM_SDL
+    if (p->audio) return true;
+#endif
+    /* Headless snapshots show the normal controls without opening a device. */
+    return p->headless;
+}
+
+void agent_platform_sound(void *context, desk_sound_command_t command)
+{
+#ifdef AGENT_SIM_SDL
+    agent_platform_t *p = context;
+    if (!p->audio) return;
+    SDL_LockAudioDevice(p->audio);
+    desk_sound_start(&p->synth, command);
+    SDL_UnlockAudioDevice(p->audio);
+#else
+    (void)context; (void)command;
+#endif
+}
+
 agent_platform_t *agent_platform_create(bool headless, unsigned scale)
 {
     agent_platform_t *p = calloc(1, sizeof(*p));
@@ -94,6 +141,7 @@ agent_platform_t *agent_platform_create(bool headless, unsigned scale)
             SDL_TEXTUREACCESS_STREAMING, AGENT_WIDTH, AGENT_HEIGHT);
         if (!p->texture) { fprintf(stderr, "SDL_CreateTexture: %s\n", SDL_GetError()); goto failure; }
         SDL_SetTextureBlendMode(p->texture, SDL_BLENDMODE_NONE);
+        open_audio(p);
         SDL_version version;
         SDL_GetVersion(&version);
         printf("SDL %u.%u.%u video=%s scale=%u\n", version.major, version.minor, version.patch, SDL_GetCurrentVideoDriver(), scale);
@@ -274,36 +322,57 @@ bool agent_platform_save_theme(const agent_platform_t *p, agent_theme_id_t theme
     return (unsigned)theme < AGENT_THEME_COUNT && save_byte(p, "theme", (uint8_t)theme);
 }
 
-unsigned agent_platform_load_idle_seconds(const agent_platform_t *p, unsigned fallback)
+static uint16_t load_word(const agent_platform_t *p, const char *name, uint16_t fallback)
 {
 #ifdef AGENT_SIM_SDL
     if (!p->headless) {
-        SDL_RWops *file = open_preference("idle-seconds", "rb");
+        SDL_RWops *file = open_preference(name, "rb");
         if (file) {
             uint16_t value;
-            if (SDL_RWread(file, &value, sizeof(value), 1) == 1) fallback = SDL_SwapLE16(value);
+            if (SDL_RWsize(file) == sizeof(value) && SDL_RWread(file, &value, sizeof(value), 1) == 1)
+                fallback = SDL_SwapLE16(value);
             SDL_RWclose(file);
         }
     }
 #else
-    (void)p;
+    (void)p; (void)name;
 #endif
     return fallback;
 }
 
-bool agent_platform_save_idle_seconds(const agent_platform_t *p, unsigned seconds)
+static bool save_word(const agent_platform_t *p, const char *name, uint16_t value)
 {
 #ifdef AGENT_SIM_SDL
-    if (!p->headless && seconds <= UINT16_MAX) {
-        SDL_RWops *file = open_preference("idle-seconds", "wb");
+    if (!p->headless) {
+        SDL_RWops *file = open_preference(name, "wb");
         if (!file) return false;
-        size_t count = SDL_WriteLE16(file, (uint16_t)seconds);
+        size_t count = SDL_WriteLE16(file, value);
         return SDL_RWclose(file) == 0 && count == 1;
     }
 #else
-    (void)p; (void)seconds;
+    (void)p; (void)name; (void)value;
 #endif
     return false;
+}
+
+unsigned agent_platform_load_idle_seconds(const agent_platform_t *p, unsigned fallback)
+{
+    return load_word(p, "idle-seconds", (uint16_t)fallback);
+}
+
+bool agent_platform_save_idle_seconds(const agent_platform_t *p, unsigned seconds)
+{
+    return seconds <= UINT16_MAX && save_word(p, "idle-seconds", (uint16_t)seconds);
+}
+
+desk_sound_settings_t agent_platform_load_sound(const agent_platform_t *p)
+{
+    return desk_sound_unpack(load_word(p, "sound-v1", desk_sound_pack(desk_sound_defaults())));
+}
+
+bool agent_platform_save_sound(const agent_platform_t *p, desk_sound_settings_t settings)
+{
+    return save_word(p, "sound-v1", desk_sound_pack(settings));
 }
 
 void agent_platform_present(agent_platform_t *p)
@@ -344,6 +413,7 @@ void agent_platform_destroy(agent_platform_t *p)
     if (p->pointer) lv_indev_delete(p->pointer);
     if (p->display) lv_display_delete(p->display);
 #ifdef AGENT_SIM_SDL
+    if (p->audio) SDL_CloseAudioDevice(p->audio);
     if (p->texture) SDL_DestroyTexture(p->texture);
     if (p->renderer) SDL_DestroyRenderer(p->renderer);
     if (p->window) SDL_DestroyWindow(p->window);

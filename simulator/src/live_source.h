@@ -1,12 +1,13 @@
 #ifndef AGENT_LIVE_SOURCE_H
 #define AGENT_LIVE_SOURCE_H
-#include "agent_model.h"
+#include "desk_sound.h"
 
 #define AGENT_LIVE_POLL_MS 500
 #define AGENT_LIVE_STALE_MS 10000
 typedef struct {
     uint64_t next_poll_ms, generated_at_ms, expires_ms;
     bool has_snapshot, stale;
+    desk_sound_events_t sound_events;
 } live_source_t;
 
 /* Live initialization is always offline; it never imports demo state. */
