@@ -73,7 +73,7 @@ static void usage(const char *name)
 {
     printf("Usage: %s [--scale 1|2] [--auto] [--state STATE] [--session N]\n"
            "       [--headless] [--snapshot FILE.ppm] [--duration SECONDS]\n"
-           "       [--details | --settings | --sound-settings | --street-time HH:MM]\n"
+           "       [--details | --settings | --sound-settings | --hub | --street-time HH:MM]\n"
            "       [--fixture FILE.json | --live-file SNAPSHOT.json]\n"
            "       [--theme default|orange|tabby|panda] [--radar-demo]\n"
            "       [--animation-frame N] (headless demo snapshot only)\n"
@@ -122,6 +122,7 @@ static bool number(const char *text, unsigned long minimum, unsigned long maximu
 int main(int argc, char **argv)
 {
     bool headless = false, autoplay = false, details = false, settings = false, sound_settings = false;
+    bool hub = false;
     bool override_state = false, override_theme = false;
     unsigned long scale = 2, duration = 0, session = 1, animation_frame = 0;
     bool fixed_animation = false, radar_demo = false;
@@ -139,6 +140,7 @@ int main(int argc, char **argv)
         else if (!strcmp(arg, "--details")) details = true;
         else if (!strcmp(arg, "--settings")) settings = true;
         else if (!strcmp(arg, "--sound-settings")) sound_settings = true;
+        else if (!strcmp(arg, "--hub")) hub = true;
         else if (i + 1 < argc && !strcmp(arg, "--street-time") && parse_street_time(argv[i+1], &street_time)) ++i;
         else if (i + 1 < argc && !strcmp(arg, "--theme") && parse_theme(argv[i+1], &theme)) {
             override_theme = true; ++i;
@@ -159,8 +161,8 @@ int main(int argc, char **argv)
     if (headless && !snapshot && !duration) {
         fprintf(stderr, "--headless needs --snapshot FILE.ppm or --duration SECONDS\n"); return 2;
     }
-    if (details + settings + sound_settings + (street_time >= 0) > 1) {
-        fprintf(stderr, "Choose only one of --details, --settings, --sound-settings and --street-time\n"); return 2;
+    if (details + settings + sound_settings + hub + (street_time >= 0) > 1) {
+        fprintf(stderr, "Choose only one of --details, --settings, --sound-settings, --hub and --street-time\n"); return 2;
     }
     if (live_path && (custom_fixture || autoplay || override_state)) {
         fprintf(stderr, "--live-file cannot be combined with demo fixture/state/auto options\n"); return 2;
@@ -209,6 +211,7 @@ int main(int argc, char **argv)
     agent_ui_details(app.ui, details);
     agent_ui_settings(app.ui, settings);
     if (sound_settings) agent_ui_open_sound(app.ui);
+    if (hub) agent_ui_open_hub(app.ui);
     if (street_time >= 0) {
         time_t current = time(NULL);
         const struct tm *today = current == (time_t)-1 ? NULL : localtime(&current);

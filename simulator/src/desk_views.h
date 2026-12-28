@@ -4,7 +4,7 @@
 #include "pixel_animation.h"
 #include "lvgl.h"
 
-typedef enum { DESK_HOME, DESK_TEAM, DESK_CITY, DESK_CONTEXT, DESK_AWAY, DESK_REVIEW } desk_page_t;
+typedef enum { DESK_HOME, DESK_TEAM, DESK_CITY, DESK_CONTEXT, DESK_AWAY, DESK_REVIEW, DESK_HUB } desk_page_t;
 typedef struct desk_views desk_views_t;
 
 typedef enum {
@@ -48,4 +48,5 @@ bool desk_views_has_review(const desk_views_t *views);
 void desk_views_open(desk_views_t *views, desk_page_t page, uint64_t now, int minute, bool hide_offline);
 void desk_views_update(desk_views_t *views, uint64_t now, int minute, const char *date, agent_theme_id_t theme);
 void desk_views_back(desk_views_t *views);
+void desk_views_notify(desk_views_t *views, uint64_t now, bool allow, bool changed);
 #endif

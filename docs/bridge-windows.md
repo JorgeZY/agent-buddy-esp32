@@ -1,4 +1,6 @@
-# Windows Agent Desk 桥接包 v0.5.2
+# Windows Agent Desk 桥接包
+
+v0.6.0 支持 [TeamHub 个人 API 与问答](team-hub.md)。这是可选功能，团队提供插件和服务，未配对时不会访问团队服务。只用 Claude Code 时可执行 `AgentDeskBridge.exe --no-codex-auto --serial-port COM3`，将 COM3 换为实际串口。仅查看待办时无需安装本机状态钩子。下方双击流程仍保留原有本地功能。
 
 这个 Windows x64 便携包自带 Python 运行环境，把本机 Codex 和 Claude Code 会话状态通过 USB 发送到 JC4827W543C。请先准备已刷入 Agent Desk 固件的设备、USB 数据线，以及平时使用的 Codex 或 Claude Code。桌面预览见[模拟器文档](../simulator/README.md)，设备固件见[真机接入说明](claude-code-live.md#jc4827w543c-真机)。
 
@@ -22,7 +24,7 @@
 
 如果只需要配置 Claude Code，执行 `.\AgentDeskBridge.exe --install-claude-hooks`，然后重启 Claude Code。用户级钩子覆盖所有项目，无需逐个配置。启动桥接后，直接在日常终端运行 `claude`。
 
-**已经在用 v0.5.1 桥接时，只需更新屏幕固件。** v0.5.2 的声音提醒由设备本地合成。保留原有桥接和钩子即可，在屏幕的「设置 → 声音」中试听和调整音量。
+**使用小镇问答时，请将桥接与设备固件一起更新到 v0.6.0。** 退出运行中的桥接，备份旧目录后完整替换。v0.5.1 和 v0.5.2 的钩子放在原位置即可继续使用。如果程序路径变动，请在新目录重新安装对应钩子。只查看本机会话时不需要 TeamHub。已有配对可在 `/desk:device` 核对 `visitor_portraits`。
 
 **从 v0.5.0 或更早的桥接升级时**，退出旧桥接，替换整个 `agent-desk-bridge` 文件夹。在新文件夹里执行上面的命令并重启 Claude Code。如果同时移动了 Codex 用的桥接程序，请改用 `--install-user-hooks` 更新两边的路径。
 

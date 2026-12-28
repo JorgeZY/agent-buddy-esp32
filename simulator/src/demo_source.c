@@ -349,6 +349,129 @@ static void read_tool_history(agent_session_t *session, const cJSON *item)
 
 /* cJSON exposes decoded strings without lengths, so an escaped NUL can hide
  * part of a request ID or command. Disable interaction for those frames. */
+static int pixel_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static bool read_portrait(const cJSON *item, const char *name, uint8_t out[128])
+{
+    const cJSON *avatar = cJSON_GetObjectItemCaseSensitive(item, name);
+    if (!cJSON_IsString(avatar) || strlen(avatar->valuestring) != 256) return false;
+    bool visible = false;
+    for (int j = 0; j < 128; ++j) {
+        int a = pixel_nibble(avatar->valuestring[j * 2]);
+        int b = pixel_nibble(avatar->valuestring[j * 2 + 1]);
+        if (a < 0 || b < 0) return false;
+        out[j] = (uint8_t)(a * 16 + b);
+        if (a || b) visible = true;
+    }
+    return visible;
+}
+
+static bool read_marker(const cJSON *item, const char *name, char buffer[17], bool optional)
+{
+    if (!read_string(item, name, buffer, 17, !optional)) return false;
+    if (!*buffer) return optional;
+    for (int i = 0; i < 16; ++i)
+        if (pixel_nibble(buffer[i]) < 0) return false;
+    return true;
+}
+
+static bool hub_label(const cJSON *item, const char *name, char *out, size_t n, bool optional)
+{
+    if (!read_string(item, name, out, n, !optional)) return false;
+    size_t length = 0;
+    for (const char *p = out; *p; ++length) {
+        uint32_t cp;
+        p += agent_utf8_next(p, &cp);
+        if (cp < 32 || cp == 127 || (cp >= 0x202A && cp <= 0x202E) ||
+            (cp >= 0x2066 && cp <= 0x2069)) return false;
+    }
+    return length <= (n - 1) / 4;
+}
+
+static void read_visitor(const cJSON *item, agent_hub_visitor_t *visitor, size_t label_size)
+{
+    /* An older Bridge, empty portrait or invalid decoration keeps the original single sprite. */
+    if (read_portrait(item, "peer_avatar", visitor->avatar) &&
+        hub_label(item, "peer_agent", visitor->role, label_size, true)) {
+        visitor->visible = true;
+    } else {
+        memset(visitor, 0, sizeof(*visitor));
+    }
+}
+
+static bool read_questions(agent_hub_t *out, const cJSON *feed)
+{
+    static const char *const stages[HUB_STAGE_COUNT] = {
+        "open", "accepted", "working", "replied", "done", "declined", "cancelled", "expired"
+    };
+    if (!cJSON_IsObject(feed) || !read_marker(feed, "stream", out->stream, false) ||
+        !read_marker(feed, "notice", out->notice, true)) return false;
+    for (unsigned side = 0; side < HUB_SIDES; ++side) {
+        const cJSON *items = cJSON_GetObjectItemCaseSensitive(feed, side == HUB_IN ? "in" : "out");
+        if (!cJSON_IsArray(items) || cJSON_GetArraySize(items) > AGENT_HUB_LIMIT) return false;
+        const cJSON *item;
+        cJSON_ArrayForEach(item, items) {
+            agent_hub_question_t *row = &out->rows[side][out->size[side]];
+            char stage[12];
+            if (!cJSON_IsObject(item) || !read_marker(item, "key", row->key, false) ||
+                !read_portrait(item, "avatar", row->avatar) ||
+                !hub_label(item, "peer", row->peer, sizeof(row->peer), false) ||
+                !hub_label(item, "agent", row->role, sizeof(row->role), true) ||
+                !hub_label(item, "topic", row->topic, sizeof(row->topic), false) ||
+                !hub_label(item, "mission", row->mission, sizeof(row->mission), true) ||
+                !read_string(item, "stage", stage, sizeof(stage), true)) return false;
+            for (unsigned s = 0; s <= side; ++s)
+                for (unsigned i = 0; i < out->size[s]; ++i)
+                    if (!strcmp(row->key, out->rows[s][i].key)) return false;
+            unsigned k = 0;
+            while (k < HUB_STAGE_COUNT && strcmp(stages[k], stage)) ++k;
+            if (k == HUB_STAGE_COUNT) return false;
+            row->stage = (agent_hub_stage_t)k;
+            read_visitor(item, &row->visitor, sizeof(row->peer));
+            ++out->size[side];
+        }
+    }
+    return true;
+}
+
+static bool read_hub(agent_hub_t *out, const cJSON *hub)
+{
+    const cJSON *slots = cJSON_GetObjectItemCaseSensitive(hub, "slots");
+    uint64_t version, pending;
+    if (!cJSON_IsObject(hub) ||
+        !read_unsigned(cJSON_GetObjectItemCaseSensitive(hub, "v"), &version) || version != 1 ||
+        !read_unsigned(cJSON_GetObjectItemCaseSensitive(hub, "pending"), &pending) || pending > 9999 ||
+        !cJSON_IsArray(slots)) return false;
+    int count = cJSON_GetArraySize(slots);
+    if (count != (pending < AGENT_HUB_SLOTS ? (int)pending : AGENT_HUB_SLOTS)) return false;
+    for (int i = 0; i < count; ++i) {
+        const cJSON *item = cJSON_GetArrayItem(slots, i);
+        agent_hub_slot_t *slot = &out->slots[i];
+        char kind[12];
+        if (!cJSON_IsObject(item) || !read_portrait(item, "avatar", slot->avatar) ||
+            !read_string(item, "peer", slot->peer, sizeof(slot->peer), true) ||
+            !read_string(item, "agent", slot->role, sizeof(slot->role), false) ||
+            !read_string(item, "kind", kind, sizeof(kind), true)) return false;
+        read_visitor(item, &slot->visitor, sizeof(slot->peer));
+        if (!strcmp(kind, "send")) slot->kind = HUB_SEND;
+        else if (!strcmp(kind, "accept")) slot->kind = HUB_ACCEPT;
+        else if (!strcmp(kind, "reply")) slot->kind = HUB_REPLY;
+        else if (!strcmp(kind, "review")) slot->kind = HUB_REVIEW;
+        else return false;
+    }
+    const cJSON *feed = cJSON_GetObjectItemCaseSensitive(hub, "feed");
+    if (feed && !read_questions(out, feed)) return false;
+    out->count = (uint8_t)count;
+    out->pending = (uint16_t)pending;
+    out->available = true;
+    return true;
+}
+
 static bool has_escaped_nul(const char *json)
 {
     while ((json = strchr(json, '\\')) != NULL) {
@@ -407,6 +530,7 @@ static bool decode_source(agent_model_t *model, const char *json_text, uint64_t 
     model->selected = model->interaction_count = 0;
     memset(&model->daily_completed, 0, sizeof(model->daily_completed));
     memset(&model->daily_tokens, 0, sizeof(model->daily_tokens));
+    memset(&model->hub, 0, sizeof(model->hub));
     memset(&model->token_history, 0, sizeof(model->token_history));
     model->session_count = (size_t)count;
     uint64_t generated = live ? (uint64_t)timestamp->valuedouble : 0;
@@ -456,6 +580,9 @@ static bool decode_source(agent_model_t *model, const char *json_text, uint64_t 
             if (model->sessions[j].agent == s->agent && !strcmp(model->sessions[j].session_id, s->session_id)) valid = false;
     }
     if (valid && live) {
+        const cJSON *hub = cJSON_GetObjectItemCaseSensitive(json, "team");
+        if (hub && !has_escaped_nul(json_text) && !read_hub(&model->hub, hub))
+            memset(&model->hub, 0, sizeof(model->hub));
         read_daily_completed(&model->daily_completed, cJSON_GetObjectItemCaseSensitive(json, "daily_completed"));
         read_daily_tokens(&model->daily_tokens, cJSON_GetObjectItemCaseSensitive(json, "daily_tokens"));
         if (read_token_history(&model->token_history, cJSON_GetObjectItemCaseSensitive(json, "token_history")))

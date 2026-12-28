@@ -6,6 +6,8 @@
 
 ![LVGL 原始分辨率预览](docs/preview.png)
 
+在实时模式下可用 `--hub` 直接查看「设置 → 问答」。保护标题的磁盘快照只有待办摘要。双向问题、详情与提示音使用合成数据 `tests/hub-questions.json`，由 `simulator-behavior` 测试驱动。设置环境变量 `AGENT_HUB_CAPTURES` 指向现有空目录，可以录制动画帧和声音。详见 [Team Hub 接入与测试](../docs/team-hub.md)。
+
 主卡片左侧展示像素角色，右侧显示会话名、状态、本轮耗时和动作摘要。未命名时显示项目名。断线时，计时区标注「断线前耗时」。
 
 默认演示在顶栏显示「模拟中」。第一个会话可查看 Codex 压缩前后的上下文比例。第二个会话「界面布局」模拟 Claude 日志，点主卡进度条，把 `1m` 切到 `200k`，可看到同一笔 `70.2k` 输入从 `7%` 变成 `35%`。点「详情 → 工具记录」选择一次调用。第三个会话可查看尚未收到采样时的提示。开启自动播放或按数字键更换状态时，演示命令和工具记录会一起更新。
@@ -237,7 +239,7 @@ python3 simulator/scripts/render_animations.py --binary simulator/build/agent-bu
 
 正文和标题使用 **16px / 24px、4bpp** 字库，顶栏开关、计数和页码使用 **12px** 字库。字形来自固定为 `Sans2.004` 的 Noto Sans CJK SC Regular。`fonts/coverage.json` 记录源字体 SHA256、转换器版本和码点，`fonts/corpus.txt` 用于检查正文和标题的实际字形覆盖。[版权说明](fonts/NOTICE.txt) [字库许可证](fonts/OFL.txt)
 
-字库覆盖全部静态中文、示例项目名、可打印 ASCII 和常用标点。会话名称额外使用 **16px / 2bpp** 字库作为回退，覆盖 GB2312 的 6,763 个汉字。其它动态内容可经 `fonts/extra.txt` 扩充字形覆盖。遇到缺字时，显示层用 `?` 占位，快照仍保留原文。
+字库覆盖全部静态中文、示例项目名、可打印 ASCII 和常用标点。会话名称和问答标题额外使用 **16px / 2bpp** 字库作为回退，覆盖 GB2312 的 6,763 个汉字。其它动态内容可经 `fonts/extra.txt` 扩充字形覆盖。遇到缺字时，显示层用 `?` 占位，快照仍保留原文。
 
 ```bash
 # 仅重新生成字体时需要 Node.js / npm。脚本首次下载官方字体并校验 SHA256。

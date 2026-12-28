@@ -18,9 +18,11 @@ if ($UseProjectToolchain) {
 }
 
 $deps = Join-Path $project 'simulator/build/_deps'
+$mask = Join-Path $project 'simulator/build/lv_draw_sw_mask.c'
 if (!(Test-Path (Join-Path $deps 'lvgl-src/src/lvgl.h')) -or
+    !(Test-Path -LiteralPath $mask) -or
     !(Test-Path (Join-Path $deps 'cjson-src/cJSON.h'))) {
-    throw 'Build the simulator once to fetch the pinned LVGL and cJSON sources.'
+    throw 'Rebuild the simulator to prepare the pinned LVGL mask adapters and cJSON sources.'
 }
 
 $staging = Join-Path $arduino 'desk-source'
@@ -52,6 +54,7 @@ foreach ($file in @('cJSON.c', 'cJSON.h')) {
 foreach ($file in @('src', 'lvgl.h', 'lv_version.h', 'library.properties')) {
     Copy-Item -LiteralPath (Join-Path $deps "lvgl-src/$file") -Destination $lvgl -Recurse -Force
 }
+Copy-Item -LiteralPath $mask -Destination (Join-Path $lvgl 'src/draw/sw/lv_draw_sw_mask.c') -Force
 
 $board = (Get-Content (Join-Path $project 'firmware/manifest.json') -Raw | ConvertFrom-Json).fqbn
 # Keep __FILE__ diagnostics in the distributed image relative to the checkout.

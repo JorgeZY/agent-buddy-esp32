@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define AGENT_SESSION_COUNT 3
 #define AGENT_SESSION_LIMIT 30
@@ -130,6 +131,56 @@ typedef struct {
     agent_interaction_question_t questions[AGENT_INTERACTION_QUESTION_LIMIT];
 } agent_interaction_t;
 
+/* Presentation only. Keys below are opaque screen-local markers for deduplication.
+ * They cannot be used to look up letters, routes or approvals. */
+#define AGENT_HUB_SLOTS 3
+#define AGENT_HUB_LIMIT 6
+typedef enum {
+    HUB_OPEN, HUB_ACCEPTED, HUB_WORKING, HUB_REPLIED, HUB_DONE,
+    HUB_DECLINED, HUB_CANCELLED, HUB_EXPIRED, HUB_STAGE_COUNT
+} agent_hub_stage_t;
+typedef enum { HUB_IN, HUB_OUT, HUB_SIDES } agent_hub_side_t;
+/* The other member can choose a local Agent to carry their question.
+ * Neither the picture nor the optional role is used for routing. */
+typedef struct {
+    uint8_t avatar[128];
+    char role[81];
+    bool visible;
+} agent_hub_visitor_t;
+typedef struct {
+    char key[17], peer[81], role[81], topic[241];
+    char mission[961]; /* role description at the time of delegation, up to 240 UTF-8 characters */
+    uint8_t avatar[128];
+    agent_hub_visitor_t visitor;
+    agent_hub_stage_t stage;
+} agent_hub_question_t;
+typedef enum { HUB_SEND, HUB_ACCEPT, HUB_REPLY, HUB_REVIEW } agent_hub_kind_t;
+typedef struct {
+    char peer[41], role[41];
+    uint8_t avatar[128]; /* two palette indices per byte, high nibble first */
+    agent_hub_visitor_t visitor;
+    agent_hub_kind_t kind;
+} agent_hub_slot_t;
+
+typedef struct {
+    bool available;
+    uint16_t pending;
+    uint8_t count;
+    agent_hub_slot_t slots[AGENT_HUB_SLOTS];
+    char stream[17], notice[17];
+    uint8_t size[HUB_SIDES];
+    agent_hub_question_t rows[HUB_SIDES][AGENT_HUB_LIMIT];
+} agent_hub_t;
+
+static inline const agent_hub_question_t *agent_hub_find(const agent_hub_t *hub,
+                                                         unsigned side, const char *key)
+{
+    if (!hub->available || side >= HUB_SIDES || !hub->stream[0] || !key[0]) return NULL;
+    for (unsigned i = 0; i < hub->size[side] && i < AGENT_HUB_LIMIT; ++i)
+        if (!strcmp(hub->rows[side][i].key, key)) return &hub->rows[side][i];
+    return NULL;
+}
+
 typedef struct {
     agent_session_t sessions[AGENT_SESSION_LIMIT];
     size_t session_count;
@@ -138,6 +189,7 @@ typedef struct {
     agent_daily_completed_t daily_completed;
     agent_daily_tokens_t daily_tokens;
     agent_token_history_t token_history;
+    agent_hub_t hub;
     size_t interaction_count;
     agent_interaction_t interactions[AGENT_INTERACTION_LIMIT];
 } agent_model_t;

@@ -323,10 +323,8 @@ void printStatus() {
     Serial.printf(" %s=%s", session->agent == AGENT_CODEX ? "codex" : "claude",
                   agent_state_name(session->state));
   }
-  Serial.printf(" DETAILS=%u TOUCH=%dx%d REPORTS=%lu DOWN=%lu UP=%lu I2CERR=%lu RAW=%d,%d XY=%d,%d",
-                (unsigned)(ui && agent_ui_details_visible(ui)), touchWidth, touchHeight,
-                (unsigned long)touchReports, (unsigned long)touchDowns, (unsigned long)touchUps,
-                (unsigned long)touchErrors, rawTouchX, rawTouchY, (int)sampled.point.x, (int)sampled.point.y);
+  Serial.printf(" DETAILS=%u TOUCH=%dx%d",
+                (unsigned)(ui && agent_ui_details_visible(ui)), touchWidth, touchHeight);
   Serial.printf(" CAPACITY=%u SESSIONS=%u PAGE=%u RESET=%d UPTIME=%lu LCDINV=%u LCDROT=%u FILTER=%s",
                 AGENT_SESSION_LIMIT, (unsigned)count, (unsigned)page + 1,
                 (int)esp_reset_reason(), (unsigned long)millis(),
@@ -337,10 +335,14 @@ void printStatus() {
                 ui ? agent_ui_idle_seconds(ui) : 0U,
                 panelGammaEnabled ? AGENT_PANEL_GAMMA_X100 : 100U, ui && touchReady ? " INTERACTION=1" : "");
   // Keep DESK/1 under the 512-byte limit of existing bridges.
-  Serial.printf(" FW=0.5.2 RADAR=%s RADAR_AUTO=%u RADAR_TARGETS=%u AWAY=%u SPK=%u\n",
+  Serial.printf(" TEAM=1 TEAM_FEED=2 TEAM_DESC=1 TEAM_PEER=1 FW=0.6.0 RADAR=%s RADAR_AUTO=%u RADAR_TARGETS=%u AWAY=%u SPK=%u\n",
                 RadarStates[radar.presence], (unsigned)(ui && agent_ui_radar_auto(ui)),
                 (unsigned)radar.targets, (unsigned)(ui && agent_ui_page(ui) == DESK_AWAY),
                 (unsigned)(speakerError() == ESP_OK));
+  // Counters grow over time. Keep them out of the bounded capability line.
+  Serial.printf("TOUCH/1 REPORTS=%lu DOWN=%lu UP=%lu I2CERR=%lu RAW=%d,%d XY=%d,%d\n",
+                (unsigned long)touchReports, (unsigned long)touchDowns, (unsigned long)touchUps,
+                (unsigned long)touchErrors, rawTouchX, rawTouchY, (int)sampled.point.x, (int)sampled.point.y);
 }
 
 void reportSound(bool test) {

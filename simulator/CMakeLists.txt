@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(agent_buddy_simulator VERSION 0.5.2 LANGUAGES C CXX ASM)
+project(agent_buddy_simulator VERSION 0.6.0 LANGUAGES C CXX ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -34,6 +34,7 @@ FetchContent_Declare(cjson
   URL_HASH SHA256=7fa616e3046edfa7a28a32d5f9eacfd23f92900fe1f8ccd988c1662f30454562
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(lvgl cjson)
+include(cmake/lvgl-mask.cmake)
 
 add_library(agent_model STATIC src/agent_model.c src/demo_source.c src/live_source.c src/desk_sound.c src/utf8.c)
 target_include_directories(agent_model PUBLIC src)
@@ -78,6 +79,7 @@ if(BUILD_TESTING)
   add_executable(simulator-tests tests/test_simulator.c src/platform.c)
   target_link_libraries(simulator-tests PRIVATE agent_ui agent_radar)
   target_compile_definitions(simulator-tests PRIVATE
+    AGENT_HUB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/hub-questions.json"
     AGENT_DEFAULT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/codex-demo.json"
     AGENT_FONT_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/fonts/corpus.txt")
   add_test(NAME simulator-behavior COMMAND simulator-tests)

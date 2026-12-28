@@ -422,11 +422,79 @@ static void staged_live_frames(agent_model_t *active, agent_model_t *scratch)
     CHECK(!active->sessions[0].changed_count && !active->sessions[1].changed_count && !active->sessions[1].last_tool[0]);
 }
 
+static void hub_frames(agent_model_t *model, agent_model_t *scratch)
+{
+    char frame[2048], error[160], pixels[257];
+    memset(pixels, '5', 256);
+    pixels[0] = 'a';
+    pixels[256] = '\0';
+    snprintf(frame, sizeof(frame), "{\"generated_at_ms\":120000,\"sessions\":["
+        "{\"agent\":\"claude\",\"session_id\":\"cc\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"codex\",\"session_id\":\"cx\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"claude\",\"session_id\":\"cl\",\"state\":\"done\",\"connected\":true,\"demo\":false}],"
+        "\"team\":{\"v\":1,\"pending\":1,\"slots\":[{\"kind\":\"reply\",\"peer\":\"Lin\","
+        "\"agent\":\"Demo\",\"avatar\":\"%s\"}]}}", pixels);
+    live_source_t live;
+    uint64_t generated;
+    live_source_init(&live, model, 0);
+    CHECK(agent_source_parse_live_frame(scratch, frame, 10, &generated, error, sizeof(error)));
+    CHECK(live_source_accept(&live, model, scratch, generated, 0, 10));
+    CHECK(model->hub.available && model->hub.pending == 1 && model->hub.count == 1);
+    CHECK(model->hub.slots[0].kind == HUB_REPLY && !strcmp(model->hub.slots[0].role, "Demo"));
+    CHECK(model->hub.slots[0].avatar[0] == 0xa5 && !model->interaction_count);
+    *strstr(frame, "reply") = 'z';
+    CHECK(agent_source_parse_live_frame(scratch, frame, 11, &generated, error, sizeof(error)));
+    CHECK(!scratch->hub.available && scratch->sessions[0].connected);
+    *strstr(frame, "zeply") = 'r';
+    *strstr(frame, "a5555") = 'g';
+    CHECK(agent_source_parse_live_frame(scratch, frame, 12, &generated, error, sizeof(error)));
+    CHECK(!scratch->hub.available && !scratch->interaction_count);
+    CHECK(live_source_expire(&live, model, 11000));
+    CHECK(!model->hub.available && !model->hub.count);
+
+    /* The optional feed must fail closed, without invalidating ordinary local sessions. */
+    const char *with_feed = "{\"generated_at_ms\":131000,\"sessions\":["
+        "{\"agent\":\"claude\",\"session_id\":\"cc\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"claude\",\"session_id\":\"qa\",\"state\":\"done\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"claude\",\"session_id\":\"pr\",\"state\":\"idle\",\"connected\":true,\"demo\":false}],"
+        "\"team\":{\"v\":1,\"pending\":0,\"slots\":[],\"feed\":{\"stream\":\"1111111111111111\","
+        "\"notice\":\"2222222222222222\",\"in\":[{\"key\":\"3333333333333333\","
+        "\"stage\":\"working\",\"peer\":\"Lin\",\"agent\":\"QA\",\"topic\":\"%s\",\"avatar\":\"%s\"}],"
+        "\"out\":[{\"key\":\"%s\",\"stage\":\"%s\",\"peer\":\"Jo\",\"agent\":\"\","
+        "\"topic\":\"What time?\",\"avatar\":\"%s\"}]}}}";
+    const char *cases[][3] = {
+        {"A short title", "2222222222222222", "replied"},
+        {"Too long.....................................................", "2222222222222222", "done"},
+        {"Bad\\nline", "2222222222222222", "done"},
+        {"Bad\\u202eorder", "2222222222222222", "done"},
+        {"Duplicate marker", "3333333333333333", "done"},
+        {"Short marker", "aa", "done"},
+        {"Unknown stage", "2222222222222222", "typo"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int n = snprintf(frame, sizeof(frame), with_feed, cases[i][0], pixels, cases[i][1], cases[i][2], pixels);
+        CHECK(n > 0 && (size_t)n < sizeof(frame));
+        CHECK(agent_source_parse_live_frame(scratch, frame, 20, &generated, error, sizeof(error)));
+        CHECK(scratch->sessions[0].connected && !scratch->interaction_count);
+        if (i) {
+            CHECK(!scratch->hub.available && !scratch->hub.stream[0]);
+            CHECK(!scratch->hub.rows[HUB_IN][0].topic[0] && !scratch->hub.size[HUB_OUT]);
+        } else {
+            CHECK(scratch->hub.available && scratch->hub.size[HUB_IN] == 1 && scratch->hub.size[HUB_OUT] == 1);
+            CHECK(scratch->hub.rows[HUB_IN][0].stage == HUB_WORKING);
+            CHECK(scratch->hub.rows[HUB_OUT][0].stage == HUB_REPLIED);
+            CHECK(!scratch->hub.rows[HUB_OUT][0].role[0]);
+            CHECK(!strcmp(scratch->hub.rows[HUB_OUT][0].key, scratch->hub.notice));
+        }
+    }
+}
+
 int main(void)
 {
     static agent_model_t model, original;
     char error[512];
     live_source_t source;
+    hub_frames(&model, &original);
     staged_live_frames(&model, &original);
     tool_history(&model);
     CHECK(demo_source_load(&model, AGENT_MIXED_FIXTURE, 100, error, sizeof(error)));

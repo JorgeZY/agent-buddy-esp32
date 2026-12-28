@@ -90,6 +90,11 @@ $readme = $readme.Replace('(../simulator/README.md)', "($docsUrl/simulator/READM
 $readme = $readme.Replace('(claude-code-live.md', "($docsUrl/docs/claude-code-live.md")
 $readme = $readme -replace '\[([^\]]+)\]\(\.\./tools/build-agent-desk-bridge\.ps1\)', '$1'
 $readme | Set-Content -LiteralPath (Join-Path $builtBundle 'README.md') -Encoding UTF8
+Copy-Item -LiteralPath (Join-Path $projectRoot 'docs/team-hub.md') -Destination $builtBundle
+Copy-Item -LiteralPath (Join-Path $projectRoot 'docs/images/team-hub.png') -Destination $builtBundle
+$personalGuide = Join-Path $builtBundle 'team-hub.md'
+$guideText = Get-Content -LiteralPath $personalGuide -Raw -Encoding UTF8
+$guideText.Replace('images/team-hub.png', 'team-hub.png') | Set-Content -LiteralPath $personalGuide -Encoding UTF8
 
 $stagedBundle = Join-Path $stage $bundleName
 Move-Item -LiteralPath $builtBundle -Destination $stagedBundle
