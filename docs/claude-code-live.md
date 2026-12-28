@@ -136,15 +136,19 @@ USB 桥接同步电脑的本地时间与时区，设备在保持供电时可以�
 
 时钟底部合计当天正常结束的 Codex 和 Claude Code 会话轮次，以及本机日志记录的输入和输出 Token 用量（含缓存）。桥接按电脑本地日期归集并对重复记录去重。
 
+### 团队问答
+
+v0.6.0 可选接入[个人 API 与小镇问答](team-hub.md)。配对后 Bridge 在后台读取授权范围内的摘要。固件在 `DESK/1` 上用 `TEAM=1 TEAM_FEED=2 TEAM_DESC=1 TEAM_PEER=1` 表示支持待办、双向问题、职责和来访头像。触摸计数及坐标独立放在 `TOUCH/1` 行，以便旧 Bridge 继续识别最长 512 字节的主报告。
+
 ### 声音诊断
 
-v0.5.2 固件使用 JC4827W543C 的[板载 NS4168 和 P7 喇叭接口](https://github.com/78/xiaozhi-esp32/blob/main/main/boards/guition/jc4827w543/README.md)。I²S 输出使用 GPIO42、GPIO2、GPIO41，依次为 BCLK、LRCK、DOUT，16 kHz、32 位左声道。设备本地合成[提示音](使用手册.md#声音提醒)，复用现有会话快照和 Claude 请求标识。USB 不传输音频。
+从 v0.5.2 起，固件使用 JC4827W543C 的[板载 NS4168 和 P7 喇叭接口](https://github.com/78/xiaozhi-esp32/blob/main/main/boards/guition/jc4827w543/README.md)。I²S 输出使用 GPIO42、GPIO2、GPIO41，依次为 BCLK、LRCK、DOUT，16 kHz、32 位左声道。设备本地合成[提示音](使用手册.md#声音提醒)，复用现有会话快照和 Claude 请求标识。USB 不传输音频。
 
 桥接运行时可查 `http://127.0.0.1:47824/device` 中的 `SPK=1`。这只说明数字音频输出已启动。若要直接调试，先退出占用端口的桥接，用串口终端打开对应 COM 口，选择 115200，按行发送以下小写命令。
 
 | 命令 | 返回内容 |
 | --- | --- |
-| `ping` | `DESK/1` 中的 `FW=0.5.2` 和 `SPK`。缺少这两个标记时检查固件版本。 |
+| `ping` | `DESK/1` 中的 `FW=0.6.0` 和 `SPK`。缺少这两个标记时检查固件版本。 |
 | `sound` | `SOUND/1` 报告音量 `VOL`、总静音 `MUTE`、三类开关 `WAIT` / `ERROR` / `DONE`、离席静音 `QUIET_AWAY`、播放计数 `PLAYS` 和驱动错误码 `ERR`。正常为 `SPK=1 ERR=0`。 |
 | `sound test` | 用当前音量试听 Codex 本轮结束音。`TEST=queued` 表示已提交，`TEST=skipped` 表示音量为 0、被静音或驱动不可用。稍后再发 `sound` 检查 `PLAYS` 是否增加。 |
 

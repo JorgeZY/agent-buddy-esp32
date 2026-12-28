@@ -286,6 +286,8 @@ struct agent_ui {
     agent_past_tool_t displayed_previous[AGENT_PAST_TOOL_LIMIT];
     lv_obj_t *modal_close, *modal_close_text;
     lv_obj_t *settings_button, *settings_icon;
+    lv_obj_t *hub_dot;
+    ui_button_t hub_entry;
     lv_obj_t *settings, *settings_title, *settings_mark, *settings_menu, *theme_page;
     lv_obj_t *settings_back, *settings_back_text, *settings_back_arrow;
     ui_button_t settings_tiles[SETTING_COUNT];
@@ -818,6 +820,10 @@ static void apply_theme(agent_ui_t *ui, const agent_theme_t *theme)
     set_style_color(ui->settings_back, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
     set_color(ui->settings_back_text, theme->text);
     set_color(ui->settings_back_arrow, accent);
+    set_bg(ui->hub_entry.body, theme->panel);
+    border(ui->hub_entry.body, theme->edge);
+    set_color(ui->hub_entry.text, theme->text);
+    set_style_color(ui->hub_entry.body, LV_STYLE_BG_COLOR, pressed, LV_STATE_PRESSED);
     static const uint32_t colors[] = {0x55CFBD, 0x8B9CFF, 0xFDA861};
     for (int i = 0; i < SETTING_COUNT; ++i) {
         ui_button_t *tile = &ui->settings_tiles[i];
@@ -1013,6 +1019,13 @@ static void on_open(lv_event_t *event)
 }
 
 void agent_ui_open_street(agent_ui_t *ui) { open_view(ui, DESK_CITY); }
+static void show_clock(agent_ui_t *ui, clock_mode_t mode);
+void agent_ui_open_hub(agent_ui_t *ui)
+{
+    if (agent_ui_clock_visible(ui)) show_clock(ui, CLOCK_HIDDEN);
+    open_view(ui, DESK_HUB);
+}
+static void on_hub(lv_event_t *event) { agent_ui_open_hub(lv_event_get_user_data(event)); }
 static void on_city(lv_event_t *event) { agent_ui_open_street(lv_event_get_user_data(event)); }
 
 static void on_away(lv_event_t *event)
@@ -2734,6 +2747,7 @@ static void settings_page(agent_ui_t *ui, lv_obj_t *page)
     bool sound = page == ui->sound.page;
     bool submenu = page == ui->theme_page || sound;
     set_visible(ui->sound.entry.body, page == ui->settings_menu);
+    set_visible(ui->hub_entry.body, page == ui->settings_menu && ui->model->hub.available);
     set_visible(ui->sound.page, sound);
     set_visible(ui->sound.away.body, sound);
     set_visible(ui->sound.mute.body, sound);
@@ -2915,6 +2929,7 @@ static void create_settings(agent_ui_t *ui, lv_obj_t *parent)
     clickable(ui->settings_back, on_settings_back, ui);
 
     create_settings_menu(ui);
+    settings_button(ui, ui->settings, &ui->hub_entry, 99, 8, 109, "问答", on_hub);
     create_sound_view(ui);
     create_theme_page(ui);
     create_token_history(ui, parent);
@@ -3441,6 +3456,9 @@ agent_ui_t *agent_ui_create(lv_obj_t *parent, agent_model_t *model)
     lv_obj_set_style_text_align(ui->settings_icon, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(ui->settings_icon);
     clickable(ui->settings_button, on_settings_open, ui);
+    ui->hub_dot = box(ui->settings_button, 23, 2, 7, 7, 0xFFB46D);
+    lv_obj_set_style_radius(ui->hub_dot, LV_RADIUS_CIRCLE, 0);
+    set_visible(ui->hub_dot, false);
 
     ui->hero = panel(ui->root, 12, 38, 456, 140, PANEL);
     lv_obj_add_flag(ui->hero, LV_OBJ_FLAG_CLICKABLE);
@@ -3985,6 +4003,11 @@ void agent_ui_update(agent_ui_t *ui, uint64_t now, bool playing)
     ui->now_ms = now;
     ui->playing = playing;
     update_radar_mode(ui);
+    bool can_notify = !ui->model->interaction_count && !agent_ui_settings_visible(ui) &&
+                      !agent_ui_details_visible(ui) && !agent_ui_token_history_visible(ui) &&
+                      lv_obj_has_flag(ui->interaction.screen, LV_OBJ_FLAG_HIDDEN);
+    desk_views_notify(ui->views, now, can_notify,
+                      (ui->sound.events & (DESK_NEW_QUESTION | DESK_NEW_ANSWER)) != 0);
     play_notifications(ui, desk_views_page(ui->views) == DESK_AWAY);
     if (desk_views_page(ui->views) != DESK_HOME) {
         desk_views_update(ui->views, now, current_minute(ui), lv_label_get_text(ui->clock_date), ui->theme);
@@ -4204,6 +4227,14 @@ static void update_action(agent_ui_t *ui, const agent_session_t *session, const 
 
 static void update_dashboard(agent_ui_t *ui, uint64_t now, bool playing)
 {
+    const agent_hub_t *hub = &ui->model->hub;
+    set_visible(ui->hub_dot, hub->available && hub->pending);
+    set_visible(ui->hub_entry.body, hub->available && !lv_obj_has_flag(ui->settings_menu, LV_OBJ_FLAG_HIDDEN));
+    if (hub->available) {
+        char count[16];
+        snprintf(count, sizeof(count), "问答  %u", (unsigned)hub->pending);
+        set_text(ui->hub_entry.text, count);
+    }
     update_session_view(ui);
     bool has_session = ui->visible_count != 0;
     const agent_session_t *s = &ui->model->sessions[ui->model->selected];

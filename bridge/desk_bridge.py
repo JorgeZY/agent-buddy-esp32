@@ -28,6 +28,7 @@ from claude_names import ClaudeSessionNames
 from codex_desk import CodexSessionNames, codex_sessions_dir, follow_recent
 from desk_daily import DailyCompletions, follow_completions
 from desk_detail import display_preview
+from desk_personal import PersonalDesk, summary_only, titles_only, without_visitors
 from desk_studio import ClaudeStudio, WORKER_EVENTS, WORKER_LIMIT, percentage
 from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, LOG_TOOLS, accepts_event, limited
 from desk_interaction import (APPROVAL_TOOLS, INTERACTION_BODY_BYTES, MAC, REQUEST_ID, ClaudeCompletions, DeskInteractions,
@@ -277,6 +278,7 @@ class DeskStore:
                  tool_timeout=TOOL_TIMEOUT):
         self.clock = clock
         self.event_timeout = event_timeout
+        self.personal = PersonalDesk(clock=clock)
         self.tool_timeout = tool_timeout
         self.lock = threading.RLock()
         self.slots = [None] * CARD_COUNT
@@ -639,7 +641,7 @@ class DeskStore:
         # lock. During a persistent failure retry once per new frame, without
         # delaying USB or replaying an old snapshot after the file is released.
         try:
-            self._snapshot_writer.write(path, snapshot, retry=not self.snapshot_write_failed)
+            self._snapshot_writer.write(path, summary_only(snapshot), retry=not self.snapshot_write_failed)
         except OSError as error:
             with self.lock:
                 first_failure = not self.snapshot_write_failed
@@ -695,7 +697,19 @@ class DeskStore:
             value["token_history"] = token_history
         if len(records) > CARD_COUNT:
             value["overflow_sessions"] = records[CARD_COUNT:]
-        return limit_tool_history(value, USB_LINE_BYTES)
+        snapshot = limit_tool_history(value, USB_LINE_BYTES)
+        _, team = self.personal.snapshot()
+        if team:
+            budget = USB_LINE_BYTES - len(usb_json(snapshot)) - 10
+            if len(usb_json(team)) > budget:
+                team = without_visitors(team)
+            if "feed" in team and len(usb_json(team)) > budget:
+                team = titles_only(team)
+            if "feed" in team and len(usb_json(team)) > budget:
+                team = summary_only({"team": team})["team"]
+            if len(usb_json(team)) <= budget:
+                snapshot["team"] = team
+        return snapshot
 
     def disconnect(self):
         with self.lock:
@@ -811,7 +825,9 @@ class DeskHandler(BaseHTTPRequestHandler):
         if not self.allowed():
             self.reply(403); return
         if self.path == "/status":
-            value = self.server.store.snapshot()
+            value = summary_only(self.server.store.snapshot())
+        elif self.path == "/api/v1/personal":
+            value = self.server.store.personal.summary(self.server.store, self.server.device)
         elif self.path == "/diagnostics":
             value = self.server.store.diagnostics()
             value["usb"] = self.server.device.diagnostics() if self.server.device else None
@@ -1118,6 +1134,22 @@ class DeskDevice:
             else:
                 self.interactions.disconnect()
             capabilities = self.report[1].split()
+            entries = self.interactions.display_entries() if supports_interactions else []
+            # The screen is optional. Never trade a permission prompt, local
+            # event history or a recovery frame for a remote inbox preview.
+            if "team" in snapshot and ("TEAM=1" not in capabilities or not self.status()
+                                       or self.recovering or entries):
+                snapshot = snapshot.copy()
+                snapshot.pop("team")
+            elif "team" in snapshot:
+                team = snapshot["team"]
+                if "TEAM_FEED=2" not in capabilities:
+                    team = {k: v for k, v in team.items() if k != "feed"}
+                elif "TEAM_DESC=1" not in capabilities:
+                    team = titles_only(team)
+                if "TEAM_PEER=1" not in capabilities:
+                    team = without_visitors(team)
+                snapshot = {**snapshot, "team": team}
             if "token_history" in snapshot and "MODEL_TOKEN_HISTORY=1" not in capabilities:
                 snapshot = snapshot.copy()
                 snapshot.pop("token_history")
@@ -1134,7 +1166,6 @@ class DeskDevice:
                         snapshot.pop("overflow_sessions")
             if self.recovering:
                 snapshot = status_frame(snapshot)
-            entries = self.interactions.display_entries() if supports_interactions else []
             if entries:
                 snapshot = limit_tool_history(snapshot, USB_LINE_BYTES - len(usb_json(entries)) - len(b',"interactions":'))
             frame = usb_json(snapshot) + b"\n"
@@ -1210,7 +1241,8 @@ def main(argv=None):
                         help="Merge only the current user's Claude Code hooks, including USB interaction")
     p.add_argument("--simulator", type=Path, help="Run desktop renderer as a managed child")
     p.add_argument("--serial-port", help="Send live status over USB to an Agent Desk device, e.g. COM3")
-    p.add_argument("--codex-auto", action="store_true", help="Track recent local interactive Codex sessions")
+    p.add_argument("--codex-auto", action=argparse.BooleanOptionalAction, default=False,
+                   help="Track recent local interactive Codex sessions (use --no-codex-auto for Claude only)")
     p.add_argument("--duration", type=float, default=0, help="Optional bridge run time for smoke tests")
     args = p.parse_args(argv)
     if not 1 <= args.port <= 65535 or not 10 <= args.event_timeout <= 86400 or not 0 <= args.tool_timeout <= 86400:
@@ -1260,6 +1292,9 @@ def main(argv=None):
     child = None
     codex_watcher = None
     watcher_stop = threading.Event()
+    personal_watcher = threading.Thread(target=store.personal.follow, args=(watcher_stop,),
+                                        name="personal-desk", daemon=True)
+    personal_watcher.start()
     codex_root = codex_sessions_dir() if args.codex_auto else None
     history_watcher = threading.Thread(target=follow_completions,
                                       args=(codex_root,
@@ -1304,6 +1339,7 @@ def main(argv=None):
         pass
     finally:
         watcher_stop.set()
+        personal_watcher.join(timeout=1)
         history_watcher.join(timeout=3)
         names_watcher.join(timeout=3)
         if codex_watcher:

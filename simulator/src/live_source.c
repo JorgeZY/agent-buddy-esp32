@@ -47,6 +47,7 @@ bool live_source_expire(live_source_t *source, agent_model_t *model, uint64_t no
     }
     memset(model->interactions, 0, model->interaction_count * sizeof(*model->interactions));
     model->interaction_count = 0;
+    memset(&model->hub, 0, sizeof(model->hub));
     source->stale = true;
     source->sound_events = 0;
     return true;
@@ -97,6 +98,7 @@ bool live_source_accept(live_source_t *source, agent_model_t *model, agent_model
     model->daily_completed = incoming->daily_completed;
     model->daily_tokens = incoming->daily_tokens;
     model->token_history = incoming->token_history;
+    model->hub = incoming->hub;
     size_t requests = incoming->interaction_count;
     memcpy(model->interactions, incoming->interactions, requests * sizeof(*model->interactions));
     if (model->interaction_count > requests)

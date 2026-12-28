@@ -21,6 +21,7 @@ void agent_ui_enter_clock(agent_ui_t *ui);
 bool agent_ui_clock_visible(const agent_ui_t *ui);
 void agent_ui_set_clock_time(agent_ui_t *ui, const struct tm *local_time);
 void agent_ui_open_street(agent_ui_t *ui);
+void agent_ui_open_hub(agent_ui_t *ui);
 void agent_ui_set_log_window(agent_ui_t *ui, uint32_t tokens);
 uint32_t agent_ui_log_window(const agent_ui_t *ui);
 void agent_ui_details(agent_ui_t *ui, bool visible);

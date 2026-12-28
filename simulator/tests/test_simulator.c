@@ -2105,6 +2105,173 @@ static void clock_animations(void)
     }
 }
 
+/* Optional deterministic capture. These are the same LVGL pixels and mono
+ * samples as the firmware, not overlays added to a pre-rendered screenshot. */
+typedef struct {
+    const char *path;
+    agent_platform_t *platform;
+    agent_ui_t *ui;
+    FILE *pcm;
+    desk_sound_synth_t synth;
+    unsigned frame, cues;
+} hub_demo_t;
+
+static void demo_cue(void *owner, desk_sound_command_t command)
+{
+    hub_demo_t *d = owner;
+    if (command.volume) ++d->cues;
+    desk_sound_start(&d->synth, command);
+}
+
+static void advance_hub(hub_demo_t *d, unsigned frames)
+{
+    for (unsigned i = 0; i < frames; ++i) {
+        agent_ui_update(d->ui, 1000 + 100 * d->frame, false);
+        lv_tick_inc(100);
+        lv_timer_handler();
+        if (d->path) {
+            char path[512];
+            int len = snprintf(path, sizeof(path), "%s/%03u.ppm", d->path, d->frame);
+            CHECK(len > 0 && len < (int)sizeof(path) && agent_platform_snapshot(d->platform, path));
+            int16_t samples[DESK_SOUND_RATE / 10];
+            desk_sound_render(&d->synth, samples, DESK_SOUND_RATE / 10);
+            CHECK(fwrite(samples, sizeof(samples), 1, d->pcm) == 1);
+        }
+        ++d->frame;
+    }
+}
+
+static void hub_workflow(agent_platform_t *platform, agent_model_t *model)
+{
+    uint64_t generated = 0;
+    char error[256];
+    CHECK(agent_source_load_file(model, AGENT_HUB_FIXTURE, 0, true, &generated, error, sizeof(error)));
+    CHECK(model->hub.size[HUB_IN] == 4 && model->hub.size[HUB_OUT] == 3);
+    CHECK(model->hub.rows[HUB_IN][1].stage == HUB_WORKING);
+    CHECK(model->hub.rows[HUB_IN][0].visitor.visible);
+    CHECK(!model->hub.rows[HUB_IN][0].visitor.role[0]);
+    CHECK(memcmp(model->hub.rows[HUB_IN][0].visitor.avatar, model->hub.rows[HUB_IN][0].avatar, 128));
+    CHECK(!memcmp(model->hub.rows[HUB_IN][0].visitor.avatar, model->hub.rows[HUB_OUT][0].visitor.avatar, 128));
+    CHECK(!strcmp(model->hub.rows[HUB_IN][1].visitor.role, "研究员松果"));
+    CHECK(!memcmp(model->hub.slots[1].visitor.avatar, model->hub.rows[HUB_OUT][1].avatar, 128));
+    CHECK(!model->hub.rows[HUB_IN][3].visitor.visible); /* existing single-portrait rows */
+    CHECK(strstr(model->hub.rows[HUB_IN][0].mission, "产品发布清单") != NULL);
+    agent_ui_t *ui = agent_ui_create(lv_screen_active(), model);
+    CHECK(ui);
+    hub_demo_t d = {.ui = ui, .platform = platform, .path = getenv("AGENT_HUB_CAPTURES")};
+    if (d.path) {
+        char path[512];
+        int len = snprintf(path, sizeof(path), "%s/desk.s16le", d.path);
+        CHECK(len > 0 && len < (int)sizeof(path));
+        d.pcm = fopen(path, "wb");
+        CHECK(d.pcm);
+    }
+    agent_ui_set_sound_settings(ui, desk_sound_defaults());
+    agent_ui_set_sound_callback(ui, demo_cue, &d);
+    advance_hub(&d, 6);
+    agent_ui_queue_sounds(ui, DESK_NEW_QUESTION);
+    advance_hub(&d, 18);
+    CHECK(d.cues == 1);
+    click(platform, 210, 225); /* toast -> sender, agent and full title */
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    advance_hub(&d, 16);
+    model->hub.rows[HUB_IN][0].stage = HUB_ACCEPTED;
+    advance_hub(&d, 11);
+    model->hub.rows[HUB_IN][0].stage = HUB_WORKING;
+    advance_hub(&d, 12);
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    advance_hub(&d, 16);
+    click(platform, 170, 155); /* Agent visitor: show sender, courier and target together */
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    advance_hub(&d, 18);
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    advance_hub(&d, 5);
+    swipe(platform, 370, 120, 110, 120);
+    click(platform, 210, 155); /* second page has just one item */
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HOME);
+    agent_ui_open_hub(ui);
+    click(platform, 205, 23);
+    advance_hub(&d, 16);
+    click(platform, 180, 90);
+    advance_hub(&d, 9);
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HOME);
+    advance_hub(&d, 5);
+    agent_hub_question_t *answer = &model->hub.rows[HUB_OUT][0];
+    answer->stage = HUB_REPLIED;
+    strcpy(model->hub.notice, answer->key);
+    agent_ui_queue_sounds(ui, DESK_NEW_ANSWER);
+    advance_hub(&d, 17);
+    CHECK(d.cues == 2);
+    click(platform, 245, 225);
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    advance_hub(&d, 14);
+    answer->stage = HUB_DONE;
+    advance_hub(&d, 14);
+    CHECK(d.cues == 2 && !model->interaction_count);
+    if (d.pcm) CHECK(!fclose(d.pcm));
+    d.path = NULL;
+    /* Tap a long description, swipe to page 2, close back to the same
+       question, and verify that a compact display no longer expands. */
+    memset(answer->mission, 0, sizeof(answer->mission));
+    for (int i = 0; i < 240; ++i) strcat(answer->mission, "问");
+    advance_hub(&d, 1);
+    click(platform, 290, 81);
+    swipe(platform, 360, 178, 100, 178);
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    answer->mission[0] = '\0';
+    click(platform, 180, 90);
+    click(platform, 290, 81);
+    CHECK(agent_ui_page(ui) == DESK_HUB);
+    /* An update cannot redirect the open detail. Remove it entirely, then
+       revoke the grant and check that a single back returns to the dashboard. */
+    model->hub.size[HUB_OUT] = 0;
+    advance_hub(&d, 1);
+    model->hub.stream[0] = '\0';
+    advance_hub(&d, 1);
+    if (getenv("AGENT_HUB_CAPTURES")) {
+        char path[512];
+        int len = snprintf(path, sizeof(path), "%s/compact.ppm", getenv("AGENT_HUB_CAPTURES"));
+        CHECK(len > 0 && len < (int)sizeof(path) && agent_platform_snapshot(platform, path));
+    }
+    memset(&model->hub, 0, sizeof(model->hub));
+    advance_hub(&d, 1);
+    click(platform, 430, 21);
+    CHECK(agent_ui_page(ui) == DESK_HOME);
+    agent_ui_destroy(ui);
+
+    /* A broken optional peer grid must not suppress a valid question, keep
+     * the last face on screen, or attach an Agent label to another avatar. */
+    FILE *file = fopen(AGENT_HUB_FIXTURE, "rb");
+    char raw[16384];
+    CHECK(file);
+    size_t size = fread(raw, 1, sizeof(raw) - 1, file);
+    CHECK(feof(file) && !fclose(file));
+    raw[size] = '\0';
+    char *peer = strstr(raw, "\"peer_avatar\"");
+    unsigned fields = 0;
+    while (peer) {
+        char *pixels = strchr(peer + strlen("\"peer_avatar\""), '"');
+        CHECK(pixels && pixels[1]);
+        pixels[1] = 'X';
+        ++fields;
+        peer = strstr(pixels + 1, "\"peer_avatar\"");
+    }
+    CHECK(fields >= 4);
+    CHECK(agent_source_parse_live_frame(model, raw, 0, &generated, error, sizeof(error)));
+    CHECK(model->hub.available && model->hub.count == 2 && model->hub.size[HUB_IN] == 4);
+    CHECK(!model->hub.rows[HUB_IN][1].visitor.visible && !model->hub.rows[HUB_IN][1].visitor.role[0]);
+    CHECK(!model->hub.slots[1].visitor.visible && !model->hub.slots[1].visitor.role[0]);
+}
+
 int main(void)
 {
     pixel_animations();
@@ -2298,6 +2465,7 @@ int main(void)
     studio_workflow(platform, &model);
     review_workflow(platform, &model);
     daily_shortcuts(platform, &model);
+    hub_workflow(platform, &model);
     agent_platform_destroy(platform);
     lv_deinit();
     puts("PASS: clock display and idle timeout, elapsed time, recovery, independent sessions, paging, fixture validation, UTF-8, font maps, LVGL pointer interactions, theme settings, token history, modal scrolling, repeated UI updates");

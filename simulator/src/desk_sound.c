@@ -8,7 +8,7 @@ enum {
     FADE_SAMPLES = DESK_SOUND_RATE * 4 / 1000
 };
 _Static_assert(DESK_SOUND_COUNT <= 3, "Sound preferences reserve three alert bits");
-_Static_assert(DESK_SOUND_COUNT * AGENT_PROVIDER_COUNT <= 8, "Sound event mask is one byte");
+_Static_assert(DESK_SOUND_COUNT * AGENT_PROVIDER_COUNT <= 6, "Reserve two bits for Hub alerts");
 
 desk_sound_settings_t desk_sound_defaults(void)
 {
@@ -64,6 +64,14 @@ static bool has_request(const agent_model_t *model, const char *session, const c
 desk_sound_events_t desk_sound_changes(const agent_model_t *before, const agent_model_t *after, uint64_t now)
 {
     desk_sound_events_t events = 0;
+    const agent_hub_t *old_hub = &before->hub, *hub = &after->hub;
+    if (old_hub->available && hub->available && !after->interaction_count &&
+        !strcmp(old_hub->stream, hub->stream) && strcmp(old_hub->notice, hub->notice)) {
+        const agent_hub_question_t *q = agent_hub_find(hub, HUB_IN, hub->notice);
+        const agent_hub_question_t *a = agent_hub_find(hub, HUB_OUT, hub->notice);
+        if (q && q->stage == HUB_OPEN) events |= DESK_NEW_QUESTION;
+        if (a && a->stage == HUB_REPLIED) events |= DESK_NEW_ANSWER;
+    }
     for (size_t i = 0; i < agent_model_session_count(after); ++i) {
         const agent_session_t *s = &after->sessions[i];
         if (!s->session_id[0] || !strncmp(s->session_id, "offline-", 8)) continue;
@@ -105,6 +113,10 @@ desk_sound_command_t desk_sound_choose(desk_sound_events_t events, desk_sound_se
                 if (events & event_bit((agent_kind_t)p, (desk_sound_kind_t)k))
                     return (desk_sound_command_t){(desk_sound_kind_t)k, (agent_kind_t)p, settings.volume};
         }
+        if ((events & DESK_NEW_QUESTION) && (settings.alerts & (1u << DESK_SOUND_WAIT)))
+            return (desk_sound_command_t){DESK_SOUND_QUESTION, AGENT_CLAUDE, settings.volume};
+        if ((events & DESK_NEW_ANSWER) && (settings.alerts & (1u << DESK_SOUND_DONE)))
+            return (desk_sound_command_t){DESK_SOUND_ANSWER, AGENT_CLAUDE, settings.volume};
     }
     return (desk_sound_command_t){0};
 }
@@ -112,15 +124,17 @@ desk_sound_command_t desk_sound_choose(desk_sound_events_t events, desk_sound_se
 typedef struct { uint16_t hz, ms; } note_t;
 /* Two spaced pings, a falling minor third, and a resolving major triad.
  * Claude uses a lower key and a stronger, quickly decaying octave. */
-static const note_t melodies[DESK_SOUND_COUNT][4] = {
+static const note_t melodies[DESK_SOUND_CUE_COUNT][4] = {
     [DESK_SOUND_WAIT]  = {{880, 128}, {0, 46}, {1175, 208}},
     [DESK_SOUND_ERROR] = {{784, 158}, {659, 255}},
-    [DESK_SOUND_DONE]  = {{659, 94}, {831, 94}, {988, 220}}
+    [DESK_SOUND_DONE]  = {{659, 94}, {831, 94}, {988, 220}},
+    [DESK_SOUND_QUESTION] = {{1090, 65}, {0, 24}, {1590, 157}},
+    [DESK_SOUND_ANSWER] = {{1720, 64}, {1300, 68}, {1970, 186}}
 };
 
 void desk_sound_start(desk_sound_synth_t *synth, desk_sound_command_t command)
 {
-    if ((unsigned)command.kind >= DESK_SOUND_COUNT || (unsigned)command.provider >= AGENT_PROVIDER_COUNT ||
+    if ((unsigned)command.kind >= DESK_SOUND_CUE_COUNT || (unsigned)command.provider >= AGENT_PROVIDER_COUNT ||
         command.volume > 100) command.volume = 0;
     if (synth->current.volume) {
         synth->pending = command;

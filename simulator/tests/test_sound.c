@@ -138,7 +138,7 @@ static void synthesize(void)
     memset(actual, 1, sizeof(actual));
     desk_sound_render(&synth, actual, SAMPLES);
     CHECK(!peak(actual, SAMPLES));
-    for (int k = 0; k < DESK_SOUND_COUNT; ++k) {
+    for (int k = 0; k < DESK_SOUND_CUE_COUNT; ++k) {
         for (int p = 0; p < AGENT_PROVIDER_COUNT; ++p) {
             desk_sound_command_t command = {(desk_sound_kind_t)k, (agent_kind_t)p, 100};
             desk_sound_start(&synth, command);
@@ -169,15 +169,60 @@ static void synthesize(void)
     desk_sound_start(&synth, (desk_sound_command_t){DESK_SOUND_WAIT, AGENT_CLAUDE, 15});
     desk_sound_render(&synth, actual, 128);
     CHECK(synth.current.volume == 15 && synth.current.kind == DESK_SOUND_WAIT);
-    desk_sound_start(&synth, (desk_sound_command_t){DESK_SOUND_COUNT, AGENT_CODEX, 100});
+    desk_sound_start(&synth, (desk_sound_command_t){DESK_SOUND_CUE_COUNT, AGENT_CODEX, 100});
     desk_sound_render(&synth, actual, SAMPLES);
     CHECK(!peak(actual + 64, SAMPLES - 64));
+}
+
+static void question_changes(void)
+{
+    memset(&incoming, 0, sizeof(incoming));
+    live_source_init(&live, &current, 0);
+    agent_hub_t *hub = &incoming.hub;
+    hub->available = true;
+    strcpy(hub->stream, "1111111111111111");
+    hub->size[HUB_IN] = hub->size[HUB_OUT] = 1;
+    strcpy(hub->rows[HUB_IN][0].key, "aaaaaaaaaaaaaaaa");
+    strcpy(hub->rows[HUB_OUT][0].key, "bbbbbbbbbbbbbbbb");
+    accept_frame(1, 0);
+    strcpy(hub->notice, hub->rows[HUB_IN][0].key);
+    accept_frame(2, DESK_NEW_QUESTION);
+    accept_frame(3, 0);
+    hub->rows[HUB_IN][0].stage = HUB_ACCEPTED;
+    accept_frame(4, 0);
+    hub->rows[HUB_OUT][0].stage = HUB_REPLIED;
+    strcpy(hub->notice, hub->rows[HUB_OUT][0].key);
+    accept_frame(5, DESK_NEW_ANSWER);
+    accept_frame(6, 0);
+    hub->available = false;
+    accept_frame(7, 0);
+    hub->available = true;
+    hub->rows[HUB_IN][0].stage = HUB_OPEN;
+    strcpy(hub->notice, hub->rows[HUB_IN][0].key);
+    accept_frame(8, 0);
+    strcpy(hub->stream, "2222222222222222");
+    strcpy(hub->notice, hub->rows[HUB_OUT][0].key);
+    accept_frame(9, 0);
+    CHECK(live_source_expire(&live, &current, 20000));
+    accept_frame(20001, 0);
+    desk_sound_settings_t s = desk_sound_defaults();
+    CHECK(desk_sound_choose(DESK_NEW_QUESTION, s, false).kind == DESK_SOUND_QUESTION);
+    CHECK(desk_sound_choose(DESK_NEW_ANSWER, s, false).kind == DESK_SOUND_ANSWER);
+    CHECK(!desk_sound_choose(DESK_NEW_ANSWER, s, true).volume);
+    CHECK(desk_sound_choose(desk_sound_event(AGENT_CLAUDE, AGENT_WAITING) | DESK_NEW_QUESTION,
+                            s, false).kind == DESK_SOUND_WAIT);
+    s.muted = true;
+    CHECK(!desk_sound_choose(DESK_NEW_QUESTION, s, false).volume);
+    s.muted = false;
+    s.alerts = 0;
+    CHECK(!desk_sound_choose(DESK_NEW_QUESTION | DESK_NEW_ANSWER, s, false).volume);
 }
 
 int main(void)
 {
     settings_and_priority();
     transitions();
+    question_changes();
     synthesize();
     puts("PASS: sound preferences, priorities, snapshot edges, request deduplication, PCM and mute");
     return 0;

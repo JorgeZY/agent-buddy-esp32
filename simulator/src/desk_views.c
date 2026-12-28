@@ -2,7 +2,11 @@
 #include "agent_ui.h"
 #include "utf8.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 
 LV_FONT_DECLARE(agent_font_12)
 LV_FONT_DECLARE(agent_font_16)
@@ -54,6 +58,13 @@ typedef struct {
     agent_theme_id_t theme;
 } scene_t;
 
+/* The inbox and the home notification are mutually exclusive. They share
+ * these small portraits in PSRAM, separate from the home session sprites. */
+typedef struct {
+    lv_image_dsc_t image;
+    uint32_t pixels[32 * 32];
+} hub_portrait_t;
+
 struct desk_views {
     lv_obj_t *surface;
     desk_host_t host;
@@ -71,6 +82,14 @@ struct desk_views {
     lv_point_t press;
     uint32_t revision, pressed_revision;
     desk_review_t review;
+    agent_hub_t hub;
+    hub_portrait_t portraits[AGENT_HUB_SLOTS];
+    uint8_t side, toast_side, toast_frame, about;
+    uint16_t continuation;
+    bool expandable;
+    char question[17], toast_key[17], toast_pressed[17];
+    lv_obj_t *toast;
+    uint64_t toast_begin;
 };
 
 static uint32_t tint(agent_kind_t provider, agent_state_t state)
@@ -1046,6 +1065,352 @@ static void draw_review(desk_views_t *v, lv_layer_t *l)
     }
 }
 
+/* The Hub is a read-only surface. Reuse the three existing ARGB sprite buffers
+ * instead of keeping another full screen or allocating a canvas per letter. */
+static const char *const hub_names[HUB_STAGE_COUNT] = {
+    "待确认", "已确认", "处理中", "已答复", "已完成", "已婉拒", "已撤回", "已过期"
+};
+static const uint32_t hub_colors[HUB_STAGE_COUNT] = {
+    GOLD, BLUE, 0xCFB1FF, MINT, MINT, RED, DIM, DIM
+};
+
+static void unpack_portrait(uint32_t *buf, int stride, const uint8_t *pixels, int scale)
+{
+    static const uint32_t palette[16] = {
+        0, 0xFF38283E, 0xFF70516B, 0xFFBE6964, 0xFFE45632, 0xFFFF9851,
+        0xFFFFCF60, 0xFFFFF2CA, 0xFFFFFEFA, 0xFF8BDC94, 0xFF31977B, 0xFF2E5363,
+        0xFF62C3DB, 0xFF6175B4, 0xFFB482D5, 0xFFF893AC
+    };
+    const int size = 16 * scale;
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            int pixel = (y / scale) * 16 + x / scale;
+            uint8_t pair = pixels[pixel / 2];
+            uint32_t color = palette[(pixel & 1) ? pair & 15 : pair >> 4];
+            buf[y * stride + x] = color;
+        }
+    }
+}
+
+static void hub_sprite(desk_views_t *v, unsigned i, const uint8_t *pixels, int scale)
+{
+    uint32_t *buf = v->host.sprites->pixels[i];
+    memset(buf, 0, sizeof(v->host.sprites->pixels[i]));
+    const int size = 16 * scale;
+    int start = (DESK_SPRITE_H - size) / 2 * DESK_SPRITE_W + (DESK_SPRITE_W - size) / 2;
+    unpack_portrait(buf + start, DESK_SPRITE_W, pixels, scale);
+}
+
+static void small_portrait(desk_views_t *v, lv_layer_t *l, unsigned i, int x, int y)
+{
+    if (!intersects(l, x, y, 32, 32)) return;
+    lv_draw_image_dsc_t d;
+    lv_draw_image_dsc_init(&d);
+    d.src = &v->portraits[i].image;
+    lv_area_t area = {x, y, x + 31, y + 31};
+    lv_draw_image(l, &d, &area);
+}
+
+static void hub_pair(desk_views_t *v, unsigned i, const agent_hub_visitor_t *visitor,
+                     const uint8_t *target, int scale)
+{
+    if (visitor->visible) unpack_portrait(v->portraits[i].pixels, 32, visitor->avatar, 2);
+    hub_sprite(v, i, target, scale);
+}
+
+static void hub_layout(desk_views_t *v, const agent_hub_question_t *q);
+
+static void hub_sprites(desk_views_t *v)
+{
+    const agent_hub_t *hub = &v->hub;
+    if (!hub->stream[0]) {
+        for (unsigned i = 0; i < hub->count; ++i) {
+            const agent_hub_slot_t *slot = &hub->slots[i];
+            hub_pair(v, i, &slot->visitor, slot->avatar, slot->visitor.visible ? 3 : 4);
+        }
+        return;
+    }
+    unsigned n = hub->size[v->side];
+    v->scene.pages = (n + 2) / 3;
+    if (v->index >= v->scene.pages) v->index = 0;
+    const agent_hub_question_t *q = agent_hub_find(hub, v->side, v->question);
+    if (q) {
+        v->index = (uint8_t)((q - hub->rows[v->side]) / 3);
+        hub_layout(v, q);
+        hub_pair(v, 0, &q->visitor, q->avatar, 3);
+        return;
+    }
+    v->question[0] = '\0';
+    v->about = 0;
+    v->scene.page = v->index;
+    for (unsigned i = 0; i < 3 && v->index * 3u + i < n; ++i) {
+        const agent_hub_question_t *row = &hub->rows[v->side][v->index * 3 + i];
+        hub_pair(v, i, &row->visitor, row->avatar, row->visitor.visible ? 2 : 3);
+    }
+}
+
+/* A tiny folded envelope. All particles use the same clipped draw layer. */
+static void envelope(lv_layer_t *l, int x, int y, unsigned frame, uint32_t accent)
+{
+    int lift = frame % 6 == 2 ? 4 : (frame % 6 == 1 || frame % 6 == 3 ? 2 : 0);
+    block(l, x + 3, y + 24, 24, 3, INK);
+    y -= lift;
+    block(l, x, y, 30, 20, INK);
+    block(l, x + 2, y + 2, 26, 16, 0xFFE7AB);
+    block(l, x + 2, y + 2, 26, 9, PAPER);
+    for (int i = 0; i < 6; ++i) {
+        block(l, x + 2 + 2*i, y + 2 + i, 2, 2, 0xA96755);
+        block(l, x + 26 - 2*i, y + 2 + i, 2, 2, 0xA96755);
+    }
+    block(l, x + 12, y + 8, 6, 6, accent);
+    if (lift) {
+        block(l, x - 5, y - 1, 2, 6, GOLD);
+        block(l, x - 7, y + 1, 6, 2, GOLD);
+        block(l, x + 31, y - 4, 3, 3, MINT);
+    }
+}
+
+/* Keep short summaries on the question and let a tap open the full public
+ * description. Break on glyph boundaries, independently of byte length. */
+static const char *hub_line(const desk_views_t *v, const char *p, int width, char line[176])
+{
+    const char *start = p;
+    const char *previous = p, *break_at = NULL, *phrase = NULL;
+    int pixels = 0;
+    while (*p) {
+        uint32_t cp;
+        size_t bytes = agent_utf8_next(p, &cp);
+        int advance = lv_text_get_width(p, (uint32_t)bytes, v->host.font, 0);
+        if (p != start && (pixels + advance > width || (size_t)(p - start) + bytes > 171)) {
+            /* Keep a closing mark with the preceding word. Prefer a nearby
+             * phrase boundary if the next line would contain a lone mark. */
+            bool punctuation = cp == 0x3002 || cp == 0xFF0C || cp == 0xFF01 || cp == 0xFF1F ||
+                               cp == 0x3001 || cp == 0xFF09 || cp == 0x201D ||
+                               (cp < 128 && strchr(".,!?:;)", (int)cp));
+            if (punctuation && previous != start) p = phrase && !p[bytes] ? phrase : previous;
+            else if (break_at && cp < 128 && cp != ' ' && (unsigned char)*previous < 128) p = break_at;
+            break;
+        }
+        pixels += advance;
+        previous = p;
+        p += bytes;
+        if (cp == ' ' || cp == 0xFF0C || cp == 0x3002 || cp == 0x3001 || cp == ',') {
+            if (pixels >= width / 3) phrase = p;
+            if (pixels >= width * 2 / 3) break_at = p;
+        }
+    }
+    size_t n = (size_t)(p - start);
+    memcpy(line, start, n);
+    line[n] = '\0';
+    return p;
+}
+
+static void hub_layout(desk_views_t *v, const agent_hub_question_t *q)
+{
+    char line[176];
+    const char *p = q->mission;
+    for (unsigned i = 0; i < 2 && *p; ++i) p = hub_line(v, p, 356, line);
+    v->expandable = *p != '\0';
+    if (!v->expandable) v->about = 0;
+    v->scene.pages = 0;
+    if (!v->about) return;
+    p = q->mission;
+    for (unsigned i = 0; i < 8 && *p; ++i) p = hub_line(v, p, 426, line);
+    v->continuation = (uint16_t)(p - q->mission);
+    v->scene.pages = *p ? 2 : 1;
+    if (v->about > v->scene.pages) v->about = 1;
+    v->scene.page = v->about - 1;
+}
+
+static void hub_detail(desk_views_t *v, lv_layer_t *l, const agent_hub_question_t *q)
+{
+    uint32_t accent = hub_colors[q->stage];
+    bool sent = v->side == HUB_OUT;
+    uint32_t direction = sent ? MINT : CORAL;
+    char line[176];
+    controls(v, l, "返回", false);
+    if (v->about) {
+        fitted(v, l, 18, 14, 260, direction, L, "Agent 介绍");
+        rect(l, 12, 48, 456, 212, 0x332E37, 9);
+        fitted(v, l, 26, 58, 426, direction, L, q->role);
+        const char *text = q->mission + (v->about == 2 ? v->continuation : 0);
+        for (int i = 0; *text && i < 8; ++i) {
+            text = hub_line(v, text, 426, line);
+            fitted(v, l, 26, 86 + i * 21, 426, PAPER, L, line);
+        }
+        return;
+    }
+
+    /* The badge describes the other person, never the owner of the screen. */
+    caption(l, 12, 8, 49, 32, sent ? 0x243D39 : 0x483039, 7, v->host.font,
+            direction, sent ? "发给" : "来自");
+    if (q->visitor.visible) {
+        rect(l, 68, 5, 38, 38, sent ? 0x2E4546 : 0x493644, 7);
+        small_portrait(v, l, 0, 71, 8);
+        if (q->visitor.role[0])
+            snprintf(line, sizeof(line), "%s · %s", q->peer, q->visitor.role);
+        else
+            snprintf(line, sizeof(line), "%s", q->peer);
+        fitted(v, l, 114, 14, 274, PAPER, L, line);
+    } else {
+        fitted(v, l, 72, 14, 320, PAPER, L, q->peer);
+    }
+
+    const bool assigned = q->role[0] != '\0';
+    if (assigned) {
+        rect(l, 12, 48, 456, 79, 0x332E37, 9);
+        rect(l, 22, 57, 60, 60, sent ? 0x375152 : 0x534049, 8);
+        sprite(v, l, 0, 52 - DESK_SPRITE_W / 2, 87 - DESK_SPRITE_H / 2);
+        const char *p = q->mission;
+        fitted(v, l, 94, *p ? 55 : 77, 352, direction, L, q->role);
+        if (*p) {
+            p = hub_line(v, p, 356, line);
+            fitted(v, l, 94, *p ? 79 : 86, 356, 0xDAD5E2, L, line);
+            if (*p) fitted(v, l, 94, 100, v->expandable ? 332 : 356, 0xDAD5E2, L, p);
+        }
+        if (v->expandable) chevron(l, 438, 70, 22, 32, direction, true);
+    }
+    /* The question itself owns the middle of the screen. All 60 title
+     * characters fit, even at three full lines of CJK text. */
+    const char *p = q->topic;
+    int rows = 0;
+    while (*p && rows < 3) { p = hub_line(v, p, 424, line); ++rows; }
+    int top = (assigned ? 166 : 123) - rows * 11;
+    rect(l, 16, top + 1, 4, rows * 22 - 3, direction, 2);
+    p = q->topic;
+    for (int i = 0; i < rows; ++i) {
+        p = hub_line(v, p, 424, line);
+        fitted(v, l, 30, top + 22 * i, 424, PAPER, L, line);
+    }
+    if (q->stage <= HUB_DONE) {
+        for (int i = 0; i < 5; ++i) {
+            int x = 58 + 91 * i;
+            uint32_t color = i < (int)q->stage ? MINT : i == (int)q->stage ? accent : 0x5A5162;
+            if (i) block(l, x - 83, 215, 75, 3, color);
+            rect(l, x - 8, 208, 16, 16, color, 5);
+            if (i == (int)q->stage) rect(l, x - 3, 213, 6, 6, INK, 2);
+            fitted(v, l, x - 43, 234, 86, i > (int)q->stage ? DIM : color, C, hub_names[i]);
+        }
+    } else {
+        block(l, 24, 233, 143, 3, 0x5A5162);
+        block(l, 313, 233, 143, 3, 0x5A5162);
+        fitted(v, l, 180, 224, 120, accent, C, hub_names[q->stage]);
+    }
+}
+
+static void draw_questions(desk_views_t *v, lv_layer_t *l)
+{
+    const agent_hub_t *h = &v->hub;
+    const agent_hub_question_t *q = agent_hub_find(h, v->side, v->question);
+    if (q) { hub_detail(v, l, q); return; }
+    char text[200];
+    for (int side = 0; side < HUB_SIDES; ++side) {
+        bool active = v->side == side;
+        snprintf(text, sizeof(text), "%s   %u", side == HUB_IN ? "问我的" : "我问的", h->size[side]);
+        caption(l, 12 + side * 137, 7, 130, 34, active ? (side ? MINT : CORAL) : 0x39303C,
+                7, v->host.font, active ? INK : DIM, text);
+    }
+    controls(v, l, "返回", false);
+    if (!h->size[v->side]) {
+        envelope(l, 225, 99, (unsigned)v->frame, CORAL);
+        fitted(v, l, 20, 149, 440, PAPER, C, v->side ? "还没有发出问题" : "还没有人提问");
+        return;
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned pos = v->index * 3 + i;
+        if (pos >= h->size[v->side]) break;
+        q = &h->rows[v->side][pos];
+        uint32_t accent = hub_colors[q->stage];
+        int y = 49 + 73 * (int)i;
+        bool current = q->stage == (v->side == HUB_OUT ? HUB_REPLIED : HUB_OPEN);
+        bool active = !strcmp(q->key, h->notice) && current;
+        rect(l, 12, y, 456, 65, current ? 0x42303D : 0x332E37, 8);
+        int hop = active && v->frame % 6 < 2 ? 2 : 0;
+        int left = 84;
+        if (q->visitor.visible) {
+            left = 122;
+            rect(l, 19, y + 10, 39, 45, current ? 0x634052 : 0x504255, 6);
+            rect(l, 75, y + 10, 39, 45, 0x32474B, 6);
+            small_portrait(v, l, i, 22, y + 17 - (v->side == HUB_IN ? hop : 0));
+            if (v->side == HUB_IN) chevron(l, 59, y + 17, 15, 30, active ? GOLD : DIM, true);
+            else {
+                block(l, 62, y + 31, 3, 3, DIM);
+                block(l, 68, y + 31, 3, 3, DIM);
+            }
+            sprite(v, l, i, 94 - DESK_SPRITE_W / 2, y + 33 - DESK_SPRITE_H / 2 -
+                   (v->side == HUB_OUT ? hop : 0));
+        } else {
+            rect(l, 20, y + 7, 52, 51, current ? 0x634052 : 0x504255, 5);
+            sprite(v, l, i, 46 - DESK_SPRITE_W / 2, y + 33 - DESK_SPRITE_H / 2 - hop);
+        }
+        if (active) block(l, left - 16, y + 7, 6, 6, accent);
+        if (v->side == HUB_OUT && q->role[0])
+            snprintf(text, sizeof(text), "%s  /  %s", q->peer, q->role);
+        else if (q->visitor.role[0] && q->role[0]) {
+            char full[256];
+            snprintf(full, sizeof(full), "%s · %s → %s", q->peer, q->visitor.role, q->role);
+            if (lv_text_get_width(full, (uint32_t)strlen(full), v->host.font, 0) <= 356 - left)
+                agent_utf8_copy(text, sizeof(text), full);
+            else
+                snprintf(text, sizeof(text), "%s → %s", q->peer, q->role);
+        } else if (q->role[0])
+            snprintf(text, sizeof(text), "%s → %s", q->peer, q->role);
+        else
+            snprintf(text, sizeof(text), "%s", q->peer);
+        fitted(v, l, left, y + 9, 356 - left, current ? (v->side == HUB_OUT ? MINT : CORAL) : DIM, L, text);
+        fitted(v, l, left, y + 35, 356 - left, PAPER, L, q->topic);
+        fitted(v, l, 365, y + 10, 80, accent, C, hub_names[q->stage]);
+        for (unsigned k = 0; k < 5; ++k)
+            block(l, 372 + 14 * (int)k, y + 41, 11, 4, q->stage <= HUB_DONE && k <= q->stage ? accent : 0x5D5060);
+        chevron(l, 448, y + 16, 14, 32, DIM, true);
+    }
+}
+
+static void draw_hub(desk_views_t *v, lv_layer_t *l)
+{
+    const agent_hub_t *h = &v->hub;
+    static const char *const kinds[] = {"待发送", "待确认", "待回复", "收到答复"};
+    static const uint32_t colors[] = {CORAL, GOLD, 0xD7BCFF, MINT};
+    block(l, 0, 0, 480, 272, 0x211D22);
+    if (h->available && h->stream[0]) { draw_questions(v, l); return; }
+    block(l, 15, 15, 6, 19, CORAL);
+    fitted(v, l, 32, 14, 195, PAPER, L, "TeamHub  /  小镇信箱");
+    controls(v, l, "返回", false);
+    if (!h->available || !h->count) {
+        fitted(v, l, 26, 114, 428, h->available ? MINT : DIM, C,
+               h->available ? "目前没有待办" : "未收到小镇数据");
+        fitted(v, l, 26, 149, 428, DIM, C, h->available ? "/desk:inbox" : "/desk:device");
+        return;
+    }
+    char total[32];
+    snprintf(total, sizeof(total), "%u 待处理", (unsigned)h->pending);
+    fitted(v, l, 219, 14, 160, GOLD, R, total);
+    for (unsigned i = 0; i < h->count; ++i) {
+        const agent_hub_slot_t *slot = &h->slots[i];
+        int x = (480 - (int)h->count * 154) / 2 + (int)i * 154 + 5;
+        rect(l, x, 51, 144, 175, 0x342B34, 10);
+        rect(l, x + 9, 59, 126, 77, 0x493644, 6);
+        block(l, x + 9, 121, 126, 15, 0x5A4051);
+        block(l, x + 19, 73, 4, 4, GOLD);
+        block(l, x + 119, 88, 4, 4, CORAL);
+        if (slot->visitor.visible) {
+            block(l, x + 24, 124, 32, 4, 0x31232E);
+            block(l, x + 80, 124, 40, 4, 0x31232E);
+            small_portrait(v, l, i, x + 24, 90);
+            if (slot->kind == HUB_ACCEPT || slot->kind == HUB_REPLY)
+                chevron(l, x + 56, 87, 18, 30, GOLD, true);
+            sprite(v, l, i, x + 100 - DESK_SPRITE_W / 2, 98 - DESK_SPRITE_H / 2);
+        } else {
+            block(l, x + 41, 124, 62, 4, 0x31232E);
+            sprite(v, l, i, x + (144 - DESK_SPRITE_W) / 2, 56);
+        }
+        fitted(v, l, x + 7, 143, 130, PAPER, C, slot->role[0] ? slot->role : slot->peer);
+        fitted(v, l, x + 7, 168, 130, colors[slot->kind], C, kinds[slot->kind]);
+        if (slot->role[0]) fitted(v, l, x + 7, 193, 130, DIM, C, slot->peer);
+    }
+    fitted(v, l, 14, 238, 452, DIM, C, "回到 Claude Code 原会话   /desk:inbox");
+}
+
 static void draw(lv_event_t *event)
 {
     desk_views_t *v = lv_event_get_user_data(event);
@@ -1056,6 +1421,7 @@ static void draw(lv_event_t *event)
     case DESK_CONTEXT: draw_context(v, layer); break;
     case DESK_AWAY: draw_away(v, layer); break;
     case DESK_REVIEW: draw_review(v, layer); break;
+    case DESK_HUB: draw_hub(v, layer); break;
     default: break;
     }
 }
@@ -1253,6 +1619,7 @@ static void review_scene(desk_views_t *v, uint32_t counters[3])
 
 static void close_view(desk_views_t *v, size_t selected)
 {
+    if (v->page == DESK_HUB) memset(&v->hub, 0, sizeof(v->hub));
     v->page = DESK_HOME;
     lv_obj_add_flag(v->surface, LV_OBJ_FLAG_HIDDEN);
     v->host.leave(v->host.owner, selected);
@@ -1267,6 +1634,35 @@ void desk_views_update(desk_views_t *v, uint64_t now, int minute, const char *da
     if (date != v->date) agent_utf8_copy(v->date, sizeof(v->date), date);
     memset(&v->next, 0, sizeof(v->next));
     v->next.theme = theme;
+    if (v->page == DESK_HUB) {
+        const agent_hub_t *hub = &v->host.model->hub;
+        if (v->initial || memcmp(&v->hub, hub, sizeof(*hub))) {
+            v->scene = v->next;
+            if (strcmp(v->hub.stream, hub->stream)) {
+                v->question[0] = '\0';
+                v->side = !hub->size[HUB_IN] && hub->size[HUB_OUT] ? HUB_OUT : HUB_IN;
+                v->index = 0;
+            }
+            v->hub = *hub;
+            for (unsigned d = 0; d < HUB_SIDES; ++d)
+                if (v->hub.size[d] > AGENT_HUB_LIMIT) v->hub.size[d] = 0;
+            if (v->hub.count > AGENT_HUB_SLOTS) v->hub.count = 0;
+            hub_sprites(v);
+            ++v->revision;
+            lv_obj_invalidate(v->surface);
+        }
+        if (v->hub.stream[0] && !v->question[0] && v->frame != now / 240) {
+            v->frame = now / 240;
+            if (!v->hub.size[v->side]) invalidate(v, 208, 82, 64, 52);
+            else for (unsigned i = 0; i < 3; ++i) {
+                int pos = v->index * 3 + (int)i;
+                if (pos < v->hub.size[v->side] && !strcmp(v->hub.rows[v->side][pos].key, v->hub.notice))
+                    invalidate(v, 16, 51 + (int)i * 73, 100, 60);
+            }
+        }
+        v->initial = false;
+        return;
+    }
     uint32_t counters[3] = {0};
     if (v->page == DESK_TEAM || v->page == DESK_CONTEXT) {
         size_t idx = position(v->host.model, v->parent, v->parent_agent);
@@ -1322,6 +1718,14 @@ static void refresh(desk_views_t *v)
 static void turn_page(desk_views_t *v, bool forward)
 {
     if (v->scene.pages < 2) return;
+    if (v->page == DESK_HUB) {
+        v->initial = true;
+        if (v->about) {
+            v->about = v->about == 1 ? 2 : 1;
+            refresh(v);
+            return;
+        }
+    }
     v->index = (uint8_t)((v->index + (forward ? 1 : v->scene.pages - 1)) % v->scene.pages);
     if (v->page == DESK_TEAM) {
         size_t pos = position(v->host.model, v->parent, AGENT_CLAUDE);
@@ -1336,6 +1740,13 @@ static void turn_page(desk_views_t *v, bool forward)
 void desk_views_back(desk_views_t *v)
 {
     if (!v || v->page == DESK_HOME) return;
+    if (v->page == DESK_HUB && v->question[0]) {
+        if (v->about) v->about = 0;
+        else v->question[0] = '\0';
+        v->initial = true;
+        refresh(v);
+        return;
+    }
     if (v->page == DESK_AWAY) {
         desk_review_update(&v->review, v->host.model, v->now, v->minute, v->host.request, v->host.owner);
         v->review.frozen = true;
@@ -1361,6 +1772,45 @@ static void input(lv_event_t *event)
         return;
     }
     int dx = p.x - v->press.x, dy = p.y - v->press.y;
+    if (v->page == DESK_HUB && v->hub.stream[0]) {
+        if (v->pressed_revision != v->revision) return;
+        if (LV_ABS(dx) >= 24 || LV_ABS(dy) >= 24) {
+            if (LV_ABS(dx) > LV_ABS(dy)) {
+                if (v->about && v->scene.pages > 1) turn_page(v, dx < 0);
+                else if (v->question[0]) desk_views_back(v);
+                else turn_page(v, dx < 0);
+            }
+            return;
+        }
+        if (p.y < 48 && v->press.y < 48) {
+            if (p.x >= 394) desk_views_back(v);
+            else if (v->question[0]) {
+                if (v->about && p.x >= 290) turn_page(v, p.x >= 343);
+                return;
+            }
+            else if (p.x >= 290) turn_page(v, p.x >= 343);
+            else {
+                v->side = p.x < 145 ? HUB_IN : HUB_OUT;
+                v->index = 0;
+                v->initial = true;
+                refresh(v);
+            }
+        } else if (v->question[0] && !v->about && v->expandable &&
+                   p.y >= 48 && p.y < 127 && v->press.y >= 48 && v->press.y < 127) {
+            v->about = 1;
+            v->initial = true;
+            refresh(v);
+        } else if (p.y >= 49 && v->press.y >= 49 && !v->question[0]) {
+            unsigned slot = (p.y - 49) / 73;
+            unsigned at = v->index * 3 + slot;
+            if (slot >= 3 || slot != (unsigned)(v->press.y - 49) / 73 ||
+                at >= v->hub.size[v->side]) return;
+            strcpy(v->question, v->hub.rows[v->side][at].key);
+            v->initial = true;
+            refresh(v);
+        }
+        return;
+    }
     if (LV_ABS(dx) >= 24 || LV_ABS(dy) >= 24) {
         if (LV_ABS(dx) > LV_ABS(dy)) turn_page(v, dx < 0);
         return;
@@ -1405,9 +1855,127 @@ static void input(lv_event_t *event)
     if (index < AGENT_SESSION_LIMIT && v->host.model->sessions[index].connected) close_view(v, index);
 }
 
+/* A toast has no authority to answer a question. Tapping opens the exact
+ * display key that was shown, even when the list has since been reordered. */
+static const agent_hub_question_t *notification(const desk_views_t *v)
+{
+    const agent_hub_t *h = &v->host.model->hub;
+    if (!v->toast_key[0] || strcmp(h->notice, v->toast_key)) return NULL;
+    const agent_hub_question_t *q = agent_hub_find(h, v->toast_side, v->toast_key);
+    return q && q->stage == (v->toast_side == HUB_IN ? HUB_OPEN : HUB_REPLIED) ? q : NULL;
+}
+
+/* Ten positions at 10 fps. The seal travels with the question or back with
+ * the reply, never hiding either face. Draw only in the 64 px notification. */
+static void delivery(desk_views_t *v, lv_layer_t *l, int x, int y, bool answer)
+{
+    static const uint8_t arc[] = {0, 0, 3, 6, 8, 8, 6, 3, 0, 0};
+    unsigned step = v->toast_frame % 14;
+    unsigned phase = step > 9 ? 9 : step;
+    int takeoff = step < 3 ? 3 : 0, landing = step >= 8 && step < 11 ? 2 : 0;
+    rect(l, x, y + 1, 40, 42, 0x54394B, 6);
+    rect(l, x + 65, y + 1, 40, 42, 0x31484C, 6);
+    small_portrait(v, l, 0, x + 4, y + 6 - (answer ? landing : takeoff));
+    small_portrait(v, l, 1, x + 69, y + 6 - (answer ? takeoff : landing));
+    int mx = x + 34 + 2 * (int)(answer ? 9 - phase : phase);
+    int my = y + 21 - arc[phase];
+    block(l, mx, my, 18, 12, INK);
+    block(l, mx + 2, my + 2, 14, 8, GOLD);
+    block(l, mx + 2, my + 2, 14, 5, PAPER);
+    for (int i = 0; i < 3; ++i) {
+        block(l, mx + 2 + 2*i, my + 2 + i, 2, 2, 0xAE6750);
+        block(l, mx + 14 - 2*i, my + 2 + i, 2, 2, 0xAE6750);
+    }
+    block(l, mx + 7, my + 5, 4, 4, answer ? 0x31977B : 0xE45632);
+    if (step >= 2 && step <= 7) {
+        int tail = answer ? mx + 21 : mx - 5;
+        block(l, tail, my + 5, 2, 6, GOLD);
+        block(l, tail - 2, my + 7, 6, 2, GOLD);
+    }
+}
+
+static void draw_toast(lv_event_t *event)
+{
+    desk_views_t *v = lv_event_get_user_data(event);
+    const agent_hub_question_t *q = notification(v);
+    if (!q) return;
+    lv_layer_t *l = lv_event_get_layer(event);
+    lv_area_t a;
+    lv_obj_get_coords(v->toast, &a);
+    bool answer = v->toast_side == HUB_OUT;
+    uint32_t color = answer ? MINT : GOLD;
+    int x = a.x1, y = a.y1;
+    rect(l, x, y, 456, 64, color, 8);
+    rect(l, x+2, y+2, 452, 60, 0x302835, 7);
+    int left = q->visitor.visible ? 125 : 60;
+    if (q->visitor.visible) delivery(v, l, x + 10, y + 10, answer);
+    else envelope(l, x+16, y+23, v->toast_frame, answer ? 0x31977B : 0xE45632);
+    char title[220];
+    snprintf(title, sizeof(title), "%s  ·  %s%s%s", answer ? "收到答复" : "新问题",
+             q->peer, !q->role[0] ? "" : answer ? "  /  " : " → ", q->role);
+    fitted(v, l, x+left, y+9, 424-left, color, L, title);
+    fitted(v, l, x+left, y+34, 424-left, PAPER, L, q->topic);
+    chevron(l, x+426, y+16, 22, 32, color, true);
+    block(l, x+13, y+60, 430 - (int)(v->toast_frame * 430 / 50), 2, color);
+}
+
+static void toast_input(lv_event_t *event)
+{
+    desk_views_t *v = lv_event_get_user_data(event);
+    if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+        strcpy(v->toast_pressed, v->toast_key);
+        return;
+    }
+    if (!notification(v) || strcmp(v->toast_key, v->toast_pressed) ||
+        v->host.model->interaction_count || v->page != DESK_HOME) return;
+    agent_ui_open_hub(v->host.owner);
+    v->side = v->toast_side;
+    strcpy(v->question, v->toast_key);
+    v->initial = true;
+    refresh(v);
+    v->toast_key[0] = '\0';
+    lv_obj_add_flag(v->toast, LV_OBJ_FLAG_HIDDEN);
+}
+
+void desk_views_notify(desk_views_t *v, uint64_t now, bool allow, bool changed)
+{
+    if (!v) return;
+    const agent_hub_t *h = &v->host.model->hub;
+    if (changed && allow && v->page == DESK_HOME && h->available) {
+        v->toast_side = agent_hub_find(h, HUB_IN, h->notice) ? HUB_IN : HUB_OUT;
+        strcpy(v->toast_key, h->notice);
+        v->toast_begin = now;
+        v->toast_frame = 255;
+    }
+    if (!v->toast_key[0]) return;
+    uint64_t age = now - v->toast_begin;
+    const agent_hub_question_t *q = notification(v);
+    if (!allow || age >= 5000 || v->page != DESK_HOME || !q) {
+        v->toast_key[0] = '\0';
+        lv_obj_add_flag(v->toast, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (v->toast_frame == age / 100) return;
+    if (q->visitor.visible) {
+        unpack_portrait(v->portraits[0].pixels, 32, q->visitor.avatar, 2);
+        unpack_portrait(v->portraits[1].pixels, 32, q->avatar, 2);
+    }
+    v->toast_frame = (uint8_t)(age / 100);
+    int dy = age < 200 ? (age < 100 ? 43 : 11) : age > 4799 ? (age < 4900 ? 11 : 43) : 0;
+    lv_obj_set_pos(v->toast, 12, 200 + dy);
+    lv_obj_remove_flag(v->toast, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_invalidate(v->toast);
+}
+
 desk_views_t *desk_views_create(lv_obj_t *parent, const desk_host_t *host)
 {
-    desk_views_t *v = lv_malloc_zeroed(sizeof(*v));
+    /* Keep view snapshots, including the two bounded question lists, out of
+     * the board's 320 KiB LVGL drawing pool. Same arena as the live models. */
+#ifdef ESP_PLATFORM
+    desk_views_t *v = heap_caps_calloc(1, sizeof(*v), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    desk_views_t *v = calloc(1, sizeof(*v));
+#endif
     if (!v) return NULL;
     v->host = *host;
     v->surface = lv_obj_create(parent);
@@ -1418,6 +1986,14 @@ desk_views_t *desk_views_create(lv_obj_t *parent, const desk_host_t *host)
     lv_obj_add_event_cb(v->surface, draw, LV_EVENT_DRAW_MAIN, v);
     lv_obj_add_event_cb(v->surface, input, LV_EVENT_PRESSED, v);
     lv_obj_add_event_cb(v->surface, input, LV_EVENT_RELEASED, v);
+    v->toast = lv_obj_create(parent);
+    lv_obj_remove_style_all(v->toast);
+    lv_obj_set_size(v->toast, 456, 64);
+    lv_obj_remove_flag(v->toast, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(v->toast, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(v->toast, draw_toast, LV_EVENT_DRAW_MAIN, v);
+    lv_obj_add_event_cb(v->toast, toast_input, LV_EVENT_PRESSED, v);
+    lv_obj_add_event_cb(v->toast, toast_input, LV_EVENT_CLICKED, v);
     for (unsigned i = 0; i < 3; ++i) {
         lv_image_dsc_t *img = &v->images[i];
         img->header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -1427,6 +2003,14 @@ desk_views_t *desk_views_create(lv_obj_t *parent, const desk_host_t *host)
         img->header.stride = 4 * DESK_SPRITE_W;
         img->data_size = sizeof(host->sprites->pixels[i]);
         img->data = (const uint8_t *)host->sprites->pixels[i];
+
+        img = &v->portraits[i].image;
+        img->header.magic = LV_IMAGE_HEADER_MAGIC;
+        img->header.cf = LV_COLOR_FORMAT_ARGB8888;
+        img->header.w = img->header.h = 32;
+        img->header.stride = 4 * 32;
+        img->data_size = sizeof(v->portraits[i].pixels);
+        img->data = (const uint8_t *)v->portraits[i].pixels;
     }
     return v;
 }
@@ -1446,6 +2030,11 @@ void desk_views_open(desk_views_t *v, desk_page_t page, uint64_t now, int minute
     if (!v || page == DESK_HOME) return;
     v->hide_offline = hide_offline;
     v->page = page;
+    lv_obj_add_flag(v->toast, LV_OBJ_FLAG_HIDDEN);
+    v->question[0] = '\0';
+    v->about = 0;
+    if (page == DESK_HUB)
+        v->side = !v->host.model->hub.size[HUB_IN] && v->host.model->hub.size[HUB_OUT] ? HUB_OUT : HUB_IN;
     v->index = 0;
     v->initial = true;
     v->worker[0] = '\0';
@@ -1462,7 +2051,8 @@ void desk_views_open(desk_views_t *v, desk_page_t page, uint64_t now, int minute
 void desk_views_destroy(desk_views_t *v)
 {
     if (!v) return;
+    lv_obj_delete(v->toast);
     lv_obj_delete(v->surface);
     for (unsigned i = 0; i < 3; ++i) lv_image_cache_drop(&v->images[i]);
-    lv_free(v);
+    free(v);
 }
