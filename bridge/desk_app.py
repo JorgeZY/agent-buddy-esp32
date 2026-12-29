@@ -39,28 +39,12 @@ def choose_serial_port():
             print("Choose a listed number, R, or 0.")
 
 
-def offer_hook_setup():
-    import desk_bridge
-
-    try:
-        if desk_bridge.user_hooks_configured(DEFAULT_PORT):
-            return
-        answer = input("Set up user hooks for Codex and Claude Code? Custom status lines are preserved. [y/N] ")
-        if answer.strip().lower() in {"y", "yes"}:
-            for path in desk_bridge.install_user_hooks(DEFAULT_PORT):
-                print(f"  {path}")
-            print("Restart Claude Code to load the hooks. Review and trust the Codex hooks in /hooks or Settings.")
-    except (OSError, ValueError) as error:
-        print(f"User hooks could not be set up: {error}", file=sys.stderr)
-
-
 def run_interactive(args):
     import desk_bridge
 
     try:
-        print("Agent Desk Bridge")
+        print(f"Agent Desk Bridge {desk_bridge.VERSION}")
         serial_port = choose_serial_port()
-        offer_hook_setup()
         if serial_port:
             args.extend(("--serial-port", serial_port))
             print(f"USB: {serial_port}. Waiting for the Agent Desk firmware.")
@@ -89,7 +73,7 @@ def main(argv=None):
         return desk_hook.main(argv[1:])
 
     import desk_bridge
-    args = ["--snapshot", str(snapshot_path()), "--codex-auto"]
+    args = ["--snapshot", str(snapshot_path())]
     return desk_bridge.main([*args, *argv]) if argv else run_interactive(args)
 
 

@@ -48,9 +48,9 @@
 
 角色以 32×39 像素绘制、整数 3 倍放大到 96×117，180ms 更新一帧。动画不分配动态内存，只重绘发生变化的区域。打开全屏详情后，背后的角色暂停重绘。查看 [Codex 动图](docs/animations/codex-states.gif) / [Claude 动图](docs/animations/claude-states.gif)。
 
-在 Windows 上，`start-simulator.cmd` 打开演示，`start-agent-desk-live.cmd` 打开实时预览，`start-agent-desk-usb.cmd` 将实时状态发往设备。安装钩子和连接设备的步骤见 [实时接入说明](../docs/claude-code-live.md)。
+在 Windows 上，`start-simulator.cmd` 打开演示，`start-agent-desk-live.cmd` 打开实时预览，`start-agent-desk-usb.cmd` 将实时状态发往设备。安装 Claude Code 插件和连接设备的步骤见 [实时接入说明](../docs/claude-code-live.md)。
 
-点右上角的设置按钮，再选「Token 用量」，可以切换最近 7 天和 30 天，查看各模型的每日用量、累计用量与占比。大数字用 `k`（千）或 `m`（百万）缩写，最多保留一位小数。点按或横滑柱状图可查看指定日期的用量，再点同一天或选「返回汇总」即可回到周期合计。模型选择栏按当前周期的用量排序，显示各模型的用量和占比。也可以点图例直接查看对应模型。实时模式从桥接接收本地日志统计，演示模式使用示例数据。
+点右上角的设置按钮，再选「Token 用量」，可以切换最近 7 天和 30 天，查看各模型的每日用量、累计用量与占比。大数字用 `k`（千）或 `m`（百万）缩写，最多保留一位小数。点按或横滑柱状图可查看指定日期的用量，再点同一天或选「返回汇总」即可回到周期合计。模型选择栏按当前周期的用量排序，显示各模型的用量和占比。也可以点图例直接查看对应模型。实时模式需通过 `--claude-history` 或 `--codex-auto` 开启对应日志统计，演示模式使用示例数据。
 
 ## 构建和启动
 

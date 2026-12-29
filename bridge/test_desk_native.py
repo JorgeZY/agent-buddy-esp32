@@ -17,39 +17,6 @@ from desk_hook import CLAUDE_EVENTS, MAX_INPUT, interaction_output, interaction_
 from desk_interaction import DeskInteractions
 
 
-@unittest.skipUnless(os.name == "nt", "Windows package")
-class NativeRegistrationTests(unittest.TestCase):
-    def test_package_can_move_from_old_exe_to_native_and_back(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "frozen", True, create=True):
-            old = Path(tmp).resolve() / "Old" / "AgentDeskBridge.exe"
-            new = old.parent.parent / "Portable's 目录" / old.name
-            hook = new.with_name("AgentDeskHook.exe")
-            hook.parent.mkdir()
-            hook.touch()
-            with patch.object(sys, "executable", str(old)):
-                original = desk_bridge.settings()
-                self.assertNotIn("statusLine", original)
-                def companion(port):
-                    args = desk_bridge.hook_arguments("claude", port)
-                    return {"type": "command", "command": desk_bridge.context_command([*args, "--context"])}
-                original["statusLine"] = companion(47824)
-                for groups in original["hooks"].values():
-                    del groups[0]["hooks"][0]["async"]
-            with patch.object(sys, "executable", str(new)):
-                updated = desk_bridge.settings(23456)
-                self.assertTrue(desk_bridge.merge_hook_groups(original, updated, "test"))
-                self.assertEqual(original, dict(updated, statusLine=companion(23456)))
-                self.assertFalse(desk_bridge.merge_hook_groups(original, updated, "test"))
-                self.assertIn("AgentDeskHook.exe", original["statusLine"]["command"])
-                for groups in original["hooks"].values():
-                    for group in groups:
-                        self.assertEqual(group["hooks"][0]["command"], str(hook))
-                self.assertEqual(desk_bridge.hook_arguments("codex", 23456)[0], str(new))
-            with patch.object(sys, "executable", str(old)):
-                self.assertTrue(desk_bridge.merge_hook_groups(original, desk_bridge.settings(), "test"))
-                self.assertEqual(original, dict(desk_bridge.settings(), statusLine=companion(47824)))
-
-
 @unittest.skipUnless(os.name == "nt" and desk_bridge.native_hook_path().is_file(),
                      "Run tools/build-agent-desk-hook.ps1 to test the native client")
 class NativeHookTests(unittest.TestCase):

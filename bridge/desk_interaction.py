@@ -188,6 +188,7 @@ class DeskInteractions:
         self.clock = clock
         self.changed = threading.Condition()
         self.pending = {}
+        self.generation = 0
         self.completed = ClaudeCompletions()
 
     def wait(self, payload, available, peer_open):
@@ -278,6 +279,7 @@ class DeskInteractions:
 
     def disconnect(self):
         with self.changed:
+            self.generation += 1
             self.pending.clear()
             self.changed.notify_all()
 

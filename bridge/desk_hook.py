@@ -226,8 +226,9 @@ def interaction_questions(questions):
     return display
 
 
-def interaction_request(event):
-    metadata = sanitize_event(event)
+def interaction_request(event, *, metadata=None):
+    if metadata is None:
+        metadata = sanitize_event(event)
     name, tool = metadata["hook_event_name"], metadata["tool_name"]
     arguments = event.get("tool_input")
     if not isinstance(arguments, dict):

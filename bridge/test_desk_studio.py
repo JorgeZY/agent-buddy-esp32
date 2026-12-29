@@ -13,8 +13,7 @@ from unittest.mock import patch
 import urllib.error
 import urllib.request
 
-from desk_bridge import (DeskServer, DeskStore, MAX_SESSIONS, USB_LINE_BYTES, install_user_hooks,
-                         merge_hook_groups, settings, usb_json)
+from desk_bridge import DeskServer, DeskStore, MAX_SESSIONS, USB_LINE_BYTES, usb_json
 from desk_daily import DailyCompletions
 from desk_hook import context_sample, opaque_id, sanitize_event
 from desk_studio import SAMPLE_LIMIT, WORKER_LIMIT
@@ -164,22 +163,6 @@ class StudioTests(unittest.TestCase):
         self.sample(5)
         self.assertFalse(self.row()["connected"])
         self.assertNotIn("context", self.row())
-
-    def test_existing_custom_line_kept_and_managed_line_updated_with_port(self):
-        line = {"type": "command", "command": "my-status --labels --context", "padding": 2}
-        for original in (line, None, {}, "custom"):
-            current = {"statusLine": original}
-            self.assertTrue(merge_hook_groups(current, settings(), "unused"))
-            self.assertEqual(current["statusLine"], original)
-            self.assertFalse(merge_hook_groups(current, settings(), "unused"))
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": tmp}):
-            (path,) = install_user_hooks(14568, claude_only=True)
-            previous = json.loads(path.read_bytes())
-            self.assertEqual(previous, settings(14568))
-            self.assertIn("SubagentStart", previous["hooks"])
-            self.assertIn("SubagentStop", previous["hooks"])
-            install_user_hooks(14569, claude_only=True)
-            self.assertEqual(json.loads(path.read_bytes()), settings(14569))
 
     def test_ledger_migrates_to_totals_without_session_response(self):
         now = time.time_ns() // 1000000

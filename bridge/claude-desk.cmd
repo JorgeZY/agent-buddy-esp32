@@ -9,6 +9,5 @@ if errorlevel 1 (
     )
     set "PATH=%DESK_BRIDGE%..\.tools\claude-code\node_modules\.bin;%PATH%"
 )
-"%DESK_BRIDGE%.venv\Scripts\python.exe" "%DESK_BRIDGE%desk_bridge.py" --write-settings "%DESK_BRIDGE%state\claude-desk-settings.json"
-if errorlevel 1 exit /b 1
-call claude --settings "%DESK_BRIDGE%state\claude-desk-settings.json" %*
+rem Claude hooks now belong to the installed desk@agent-desk plugin.
+call claude %*

@@ -8,7 +8,7 @@
 
 这是可选的团队功能。公开发行包提供屏幕固件和 Windows Bridge，模拟器源码见本仓库。TeamHub 服务、Claude Code 插件和账号由所在团队提供，未配对时不会访问 Hub。普通的本地会话、触摸审批和提示音可独立使用。
 
-建议使用 v0.7.0 或更高版本的固件和 Bridge。已配对的设备可保留现有连接。接入前确认团队允许在工位上展示同事姓名与形象。标题和介绍需要额外授权。
+推荐搭配 TeamHub 和 Claude Code 插件 0.9.0、Bridge 0.8.0 及固件 0.7.0。已配对的设备可保留现有连接。接入前确认团队允许在工位上展示同事姓名与形象。标题和介绍需要额外授权。
 
 ## 接入步骤
 
@@ -22,7 +22,7 @@
 ```
 
 2. 登录同一个小镇，打开「小镇设置 → 连接插件」。输入本机的 8 位码，勾选「连接我的 Agent Desk」。按需再选「显示问题标题和 Agent 介绍」，确认后回原电脑输入 `/desk:connect`。已有小屏连接可直接点击「显示详情」或「隐藏详情」。只有插件授权的电脑需要先断开再重配以增加设备。
-3. 退出旧 Bridge，再启动这版 Bridge。若只需要问答，以下命令不改动 Claude 设置，省略 `--serial-port COM3` 参数可只测本机 API。使用真实设备时把 COM3 换成实际串口。原有状态、审批功能需要另行选择安装本机 Claude 钩子，命令为 `.\AgentDeskBridge.exe --install-claude-hooks`，完成后重启 Claude Code。一次只运行一个共享 Bridge。
+3. 退出旧 Bridge，启动 0.8 版 Bridge。把 `COM3` 换成实际串口。省略 `--serial-port COM3` 可只测本机 API。主会话与审批由 0.8 及以上版本的用户级 desk 插件统一接入。Bridge 首次启动可[自动迁移旧 Hooks](bridge-windows.md#从旧版本升级)。
 
 ```powershell
 .\AgentDeskBridge.exe --no-codex-auto --serial-port COM3
@@ -31,9 +31,15 @@
 4. 输入 `/desk:device` 检查配对、同步和 USB。打开设备「设置 → 问答」。入口数字为待你处理的总数。未授权详情时仅有三张待办摘要。旧固件报告 `TEAM=1` 时可接收摘要，未报告则继续显示原有会话。
 5. 在小镇「连接插件」可以单独断开小屏，或者通过 `/desk:disconnect` 撤销整台电脑的插件和小屏连接。离线断开后，到网页登录并撤销残留授权。
 
+## 在原会话接收进度提醒
+
+从 TeamHub 和插件 0.9.0 起，网页「我的问答」只列本人尚未结束的问答，隐藏插件委派的标题、正文与答复。小屏能否展示标题仍由本人单独授权。
+
+确认创建角色、发出或接收委派后，插件会在原项目的交互式主会话跟踪状态。保持会话打开即可，无需连接小屏。主动提醒仅包含数量和状态，会使用一个模型回合。输入 `/desk:inbox 进度` 查看收发记录，输入 `/desk:watch status` 检查登记。使用 `/desk:watch off` 静音或 `/desk:watch on` 恢复，不影响小屏授权。[原会话提醒说明](https://github.com/JorgeZY/agent-desk-team-hub/blob/main/docs/CLAUDE_CODE.md#原会话提醒)
+
 ## 用小屏确认开始和发送
 
-启用前请把 **TeamHub、desk 插件、Bridge 和固件** 都升到 v0.7.0。插件需要支持 `asyncRewake` 的交互式 Claude Code，开发验证使用 2.1.330。第一次需要在电脑上配对并选定原会话。之前的只读配对不会自动取得触屏权限。
+触屏确认、唤醒和发送需要 TeamHub 及固件 0.7.0 或更新版本。请使用支持 `asyncRewake` 的交互式 Claude Code，开发验证使用 2.1.330。首次在电脑上配对并选定原会话，之前的只读配对不会自动取得触屏权限。
 
 1. 在小镇的「连接插件」为这台小屏开启「显示详情」。打开创建目标 Agent 的项目和原主会话，输入 `/desk:device`。检查 `screen_live`、`question_titles`、`desk_control` 均为真。
 2. 在同一主会话亲自输入 `/desk:control on`。授权范围是这台电脑、当前插件连接、项目和会话，其中多个 Agent 都可以响应各自的问题。用 `/desk:control status` 查看，`/desk:control off` 关闭。仅在可信电脑和自己能控制的 USB 屏幕上开启。任何能操作已授权屏幕的人都能按下确认。

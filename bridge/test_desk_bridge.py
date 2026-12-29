@@ -17,11 +17,11 @@ import urllib.request
 
 from desk_bridge import (CARD_COUNT, MAX_SESSIONS, USB_CHUNK_BYTES, USB_LINE_BYTES,
                          DeskDevice, DeskServer, DeskStore, codex_approval_settings,
-                         hook_arguments, install_user_hooks, main, merge_hook_groups, settings, user_hooks_configured,
+                         main,
                          write_atomic, write_codex_hooks, usb_json)
 from desk_daily import MAX_TOKEN_COUNT
 from desk_detail import PREVIEW_BYTES, display_preview, tool_preview
-from desk_hook import CLAUDE_EVENTS, interaction_request, sanitize_event
+from desk_hook import interaction_request, sanitize_event
 from desk_interaction import interaction_mac
 
 
@@ -467,49 +467,6 @@ class DeskStateTests(unittest.TestCase):
         self.clock.value += 2
         self.assertEqual(self.record()["elapsed_seconds"], 2)
 
-    def test_only_interactions_wait_for_a_reply_and_native_exit_notices_finish(self):
-        config = settings()
-        self.assertNotIn("permissions", config)
-        self.assertNotIn("statusLine", config)
-        self.assertEqual(set(config["hooks"]), set(CLAUDE_EVENTS))
-        executable, *args = hook_arguments("claude", 47824)
-        sync_end = os.name != "nt" or Path(executable).name.casefold() == "agentdeskhook.exe"
-        sync = []
-        for event, groups in config["hooks"].items():
-            status = {"hooks": [{"type": "command", "command": executable, "args": args,
-                                 "timeout": 2, "async": not (sync_end and event in ("Stop", "SessionEnd"))}]}
-            if event == "PreToolUse":
-                status["matcher"] = "^(?!(?:Read|Grep|Glob)$).+"
-            self.assertEqual(groups[0], status)
-            for group in groups[1:]:
-                sync.append((event, group["matcher"]))
-                self.assertEqual(group["hooks"], [{"type": "command", "command": executable,
-                                                   "args": [*args, "--interaction"], "timeout": 30}])
-        self.assertCountEqual(sync, [("PermissionRequest", "Bash|PowerShell|Read|Write|Edit"),
-                                     ("PreToolUse", "AskUserQuestion")])
-
-    def test_legacy_python_status_hooks_migrate_without_duplicates(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            old = Path(tmp) / "no-native-client.exe"
-            with patch("desk_bridge.native_hook_path", return_value=old):
-                previous = settings(12345)
-            previous["hooks"]["PreToolUse"][0].pop("matcher")
-            for groups in previous["hooks"].values():
-                handler = groups[0]["hooks"][0]
-                self.assertEqual(handler["command"], str(Path(sys.executable).resolve()))
-                self.assertIn("desk_hook.py", handler["args"][0])
-                del handler["async"]
-                groups.append(groups[0])
-            previous["hooks"]["Stop"][0]["hooks"][0]["async"] = False
-            previous["hooks"]["PermissionRequest"][1]["hooks"][0]["async"] = True
-            custom = {"hooks": [{**previous["hooks"]["Stop"][0]["hooks"][0], "statusMessage": "mine"}]}
-            previous["hooks"]["Stop"].append(custom)
-            expected = settings(12346)
-            self.assertTrue(merge_hook_groups(previous, expected, "fixture"))
-            self.assertFalse(merge_hook_groups(previous, expected, "fixture"))
-            expected["hooks"]["Stop"].append(custom)
-            self.assertEqual(previous, expected)
-
     def test_atomic_file_contract_and_invalid_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "live.json"
@@ -594,84 +551,19 @@ class DeskStateTests(unittest.TestCase):
         self.assertEqual(json.loads(original)["hooks"]["PermissionRequest"][0],
                          existing["hooks"]["PermissionRequest"][0])
 
-    def test_user_hook_install_merges_both_profiles_and_updates_port(self):
-        unrelated = {"matcher": "Read", "hooks": [{"type": "command", "command": "another-hook"}]}
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            claude, codex = home / "claude profile/settings.json", home / "codex profile/hooks.json"
-            original = {"model": "example", "hooks": {"PreToolUse": [unrelated]}}
-            write_atomic(claude, original)
-            original_bytes = claude.read_bytes()
-            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
-                self.assertFalse(user_hooks_configured(47824))
-                self.assertFalse(codex.exists())
-                self.assertEqual(set(install_user_hooks(47824)), {claude, codex})
-                self.assertTrue(user_hooks_configured(47824))
-                self.assertFalse(user_hooks_configured(47825))
-                first = claude.read_bytes()
-                install_user_hooks(47824)
-                self.assertEqual(claude.read_bytes(), first)
-                install_user_hooks(47825)
-            result = json.loads(claude.read_bytes())
-            self.assertEqual(result["model"], "example")
-            self.assertEqual(result["hooks"]["PreToolUse"],
-                             [unrelated, *settings(47825)["hooks"]["PreToolUse"]])
-            self.assertEqual(json.loads(codex.read_bytes()), codex_approval_settings(47825))
-            self.assertEqual(claude.with_name("settings.json.agent-desk.bak").read_bytes(), original_bytes)
-
-    def test_packaged_hook_install_replaces_source_and_relocated_package(self):
-        unrelated = {"matcher": "Read", "hooks": [{"type": "command", "command": "another-hook"}]}
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            claude, codex = home / "claude/settings.json", home / "codex/hooks.json"
-            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
-                install_user_hooks(47824)
-                source_settings = json.loads(claude.read_bytes())
-                source_group = source_settings["hooks"]["PreToolUse"][0]
-                source_settings["hooks"]["PreToolUse"] += [unrelated, source_group]
-                write_atomic(claude, source_settings)
-                for directory in ("Portable's first folder", "移动后的 ‘文件夹’"):
-                    executable = home / directory / "AgentDeskBridge.exe"
-                    with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(executable)):
-                        self.assertFalse(user_hooks_configured(47824))
-                        install_user_hooks(47824)
-                        self.assertTrue(user_hooks_configured(47824))
-                        loaded = json.loads(claude.read_bytes())
-                        group = loaded["hooks"]["PreToolUse"][0]
-                        self.assertEqual(group["hooks"][0]["command"], str(executable))
-                        self.assertEqual(group["hooks"][0]["args"], ["hook", "--agent", "claude", "--port", "47824"])
-                        interaction = loaded["hooks"]["PreToolUse"][1]
-                        self.assertEqual(interaction["matcher"], "AskUserQuestion")
-                        self.assertEqual(interaction["hooks"][0]["args"],
-                                         ["hook", "--agent", "claude", "--port", "47824", "--interaction"])
-                        self.assertEqual(loaded["hooks"]["PreToolUse"], [group, interaction, unrelated])
-                        self.assertEqual(json.loads(codex.read_bytes()), codex_approval_settings())
-
-    def test_claude_only_setup_does_not_touch_codex_profile(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            claude, codex = home / "claude/settings.json", home / "codex/hooks.json"
-            write_atomic(codex, {"hooks": {}})
-            previous = codex.read_bytes()
-            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
-                self.assertEqual(install_user_hooks(47824, claude_only=True), (claude,))
-                self.assertEqual(json.loads(claude.read_bytes()), settings())
-            self.assertEqual(codex.read_bytes(), previous)
-
-    def test_user_hook_install_validates_both_files_before_writing(self):
+    def test_codex_export_remains_explicit_and_never_modifies_claude(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            claude, codex = home / "claude/settings.json", home / "codex/hooks.json"
-            write_atomic(claude, {"model": "example"})
-            write_atomic(codex, {"hooks": {"PermissionRequest": False}})
-            original = claude.read_bytes()
-            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude.parent), "CODEX_HOME": str(codex.parent)}):
-                with self.assertRaises(ValueError):
-                    user_hooks_configured(47824)
-                with self.assertRaises(ValueError):
-                    install_user_hooks(47824)
-            self.assertEqual(claude.read_bytes(), original)
-            self.assertFalse(claude.with_name("settings.json.agent-desk.bak").exists())
+            codex = home / "hooks.json"
+            other = {"hooks": [{"type": "command", "command": "custom"}]}
+            write_atomic(codex, {"hooks": {"PermissionRequest": [other]}})
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                write_codex_hooks(codex, 47824)
+                write_codex_hooks(codex, 47825)
+            expected = codex_approval_settings(47825)
+            expected["hooks"]["PermissionRequest"].insert(0, other)
+            self.assertEqual(json.loads(codex.read_bytes()), expected)
+            self.assertFalse((home / "settings.json").exists())
 
 
 class DeskHTTPTests(unittest.TestCase):

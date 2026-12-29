@@ -16,7 +16,6 @@ import re
 import secrets
 import select
 import shlex
-import shutil
 import socket
 import subprocess
 import sys
@@ -31,10 +30,13 @@ from desk_detail import display_preview
 from desk_relay import DeskRelay, RELAY_BYTES, RELAY_PATH
 from desk_personal import PersonalDesk, summary_only, titles_only, without_visitors
 from desk_studio import ClaudeStudio, WORKER_EVENTS, WORKER_LIMIT, percentage
-from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, LOG_TOOLS, accepts_event, limited
-from desk_interaction import (APPROVAL_TOOLS, INTERACTION_BODY_BYTES, MAC, REQUEST_ID, ClaudeCompletions, DeskInteractions,
+from desk_migration import migrate
+from desk_session import SESSION_BYTES, SESSION_PATH, SessionHooks, owner_alive
+from desk_hook import CODEX_STALE_EVENT, LOG_TOOLS, accepts_event, limited
+from desk_interaction import (INTERACTION_BODY_BYTES, MAC, REQUEST_ID, ClaudeCompletions, DeskInteractions,
                               clear_interaction_key, interaction_mac, opaque_field, publish_interaction_key)
 
+VERSION = "0.8.0"
 HERE = Path(__file__).resolve().parent
 DEFAULT_SNAPSHOT = HERE / "state" / "desk-live.json"
 CARD_COUNT = 3
@@ -338,7 +340,7 @@ class DeskStore:
             if not s or not s["connected"] or s["agent"] != "claude" or s["log_turn"] != update.turn:
                 return
             s["studio"].observe_inputs(update)
-            if not update.tools or not update.turn:
+            if s.get("owner") or not update.tools or not update.turn:
                 return
             trail = s["trail"]
             for use, tool, preview, failed in update.tools:
@@ -354,7 +356,7 @@ class DeskStore:
                 if latest.name in LOG_TOOLS:
                     s.update(tool_name=latest.name, detail=latest.preview)
 
-    def handle(self, event):
+    def handle(self, event, *, light=False):
         if not isinstance(event, dict):
             raise ValueError("object required")
         agent, sid, name = event.get("agent"), event.get("session_id"), event.get("hook_event_name")
@@ -396,7 +398,7 @@ class DeskStore:
                 self.claude_completions.observe(event)
             if name == "Stop":
                 epoch = time.time_ns() // 1000000
-                if agent == "claude":
+                if agent == "claude" and (not light or self.history_ready):
                     self.daily.add(agent, sid, event.get("turn_id"), epoch, epoch)
                 elif agent == "codex" and not native_codex:
                     self.daily.add(agent, sid, event.get("turn_id"), event.get("completed_at_ms"), epoch, logged=True)
@@ -423,6 +425,22 @@ class DeskStore:
                                      "trail": ToolTrail(), "studio": ClaudeStudio(),
                                       "approval_turn": "", "approvals": {}, "log_turn": ""}
             s = self.slots[index]
+            if light:
+                s["owner"] = (event["pid"], event["created"])
+                # Guard events only maintain wait lifetimes. Never build a tool
+                # trail, store commands, count workers or show tool-level errors.
+                if name in TOOL_EVENTS or name == "PostToolBatch":
+                    self._freeze(s, now)
+                    self._apply_approval_event(s, event, name, tool, "", False, "")
+                    if s["approvals"]:
+                        state, action = "waiting", "等待确认"
+                    elif name == "PreToolUse":
+                        state, action = "working", "处理中"
+                    else:
+                        state, action = "thinking", "继续分析"
+                    s.update(project=project, state=state, action=action, detail="", tool_name="",
+                             connected=True, demo=False, seen=now, anchor=now)
+                    return
             if name == "Stop" and not native_codex:
                 completed = event.get("completed_at_ms") if agent == "codex" else epoch
                 if type(completed) is int and 0 < completed <= epoch + 5000:
@@ -520,6 +538,27 @@ class DeskStore:
             s.update(project=project, state=state, action=action,
                      connected=state != "offline", demo=False, seen=now, anchor=now)
 
+    @staticmethod
+    def _approval_key(event, tool, preview, claude):
+        identifier = event.get("tool_input_id") if claude else None
+        if claude and tool == "AskUserQuestion" and event.get("tool_use_id"):
+            identifier = event["tool_use_id"]
+        return tool, identifier if isinstance(identifier, str) and OPAQUE_ID.fullmatch(identifier) else preview
+
+    def touch_decided(self, event, action):
+        with self.lock:
+            slot = next((s for s in self.slots if s and s["session_id"] == event["session_id"]), None)
+            if (not slot or slot["state"] != "waiting"
+                    or slot["approval_turn"] != event.get("turn_id", "")):
+                return
+            key = self._approval_key(event, event["tool_name"], "", True)
+            if key not in slot["approvals"]:
+                return
+            del slot["approvals"][key]
+            if not slot["approvals"]:
+                slot.update(state="working" if action == "allow" else "thinking",
+                            action="处理中" if action == "allow" else "继续分析", seen=self.clock())
+
     def _apply_approval_event(self, s, event, name, tool, preview, native_hook, notification):
         """Apply approval lifecycle events and keep unrelated updates from clearing a wait."""
         turn = event.get("turn_id", "")
@@ -528,10 +567,7 @@ class DeskStore:
         pending = s["approvals"]
         claude = s["agent"] == "claude"
         question = claude and tool == "AskUserQuestion"
-        identifier = event.get("tool_input_id") if claude else None
-        if question and event.get("tool_use_id"):
-            identifier = event["tool_use_id"]
-        key = (tool, identifier if isinstance(identifier, str) and OPAQUE_ID.fullmatch(identifier) else preview)
+        key = self._approval_key(event, tool, preview, claude)
         if name == "PermissionRequest" or (question and name == "PreToolUse"):
             if turn and s["approval_turn"] and turn != s["approval_turn"]:
                 pending.clear()
@@ -598,6 +634,11 @@ class DeskStore:
     def _refresh(self, s, now):
         self._freeze(s, now)
         if s["state"] != "offline" and now > self._deadline(s):
+            # No transcript scan or continuously running Node heartbeat. Only
+            # renew an expired quiet interval if the original CLI still exists.
+            if s.get("owner") and owner_alive(*s["owner"]):
+                s["seen"] = now
+                return
             self._link_event("event_timeout", s["agent"], s["state"])
             s["approvals"].clear()
             s["trail"].running.clear()
@@ -723,6 +764,8 @@ class DeskStore:
 
 
 class DeskServer(ThreadingHTTPServer):
+    # Parallel Claude tools can finish together while USB requests are pending.
+    request_queue_size = 64
     daemon_threads = True
     allow_reuse_address = os.name != "nt"
 
@@ -731,15 +774,34 @@ class DeskServer(ThreadingHTTPServer):
         self.device = device
         self.interaction_key = None
         self.native = None
+        self.claude_history = False
+        self.sessions = SessionHooks(self)
+        self.plugin_ready = False
+        self.migration_requested = threading.Event()
         super().__init__(address, DeskHandler)
+
+    def check_migration(self):
+        self.migration_requested.clear()
+        if self.plugin_ready:
+            return
+        try:
+            self.plugin_ready = migrate_claude_hooks()
+        except (OSError, ValueError, RecursionError) as error:
+            print(f"Claude settings not migrated: {error}", file=sys.stderr, flush=True)
 
     def start_native(self):
         if os.name == "nt" and self.native is None:
             from desk_native import NativeHooks
             self.native = NativeHooks(self, claude_config_dir())
 
-    def observe_hook(self, payload):
-        self.store.handle(payload)
+    def uses_plugin(self, session_id):
+        return self.plugin_ready or self.sessions.owns(session_id)
+
+    def observe_hook(self, payload, *, light=False):
+        if (not light and isinstance(payload, dict) and payload.get("agent") == "claude"
+                and self.uses_plugin(payload.get("session_id"))):
+            return  # old CLI still holds a global registration until it restarts
+        self.store.handle(payload, light=light)
         if self.device:
             self.device.interactions.observe(payload)
 
@@ -772,17 +834,18 @@ class DeskHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             self.reply(403); return
-        if self.path not in ("/hook", "/context", "/interaction", RELAY_PATH):
+        if self.path not in ("/hook", "/context", "/interaction", RELAY_PATH, SESSION_PATH):
             self.reply(404); return
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            maximum = {"/interaction": INTERACTION_BODY_BYTES, RELAY_PATH: RELAY_BYTES}.get(self.path, 4096)
+            maximum = {"/interaction": INTERACTION_BODY_BYTES, RELAY_PATH: RELAY_BYTES,
+                       SESSION_PATH: SESSION_BYTES}.get(self.path, 4096)
             if not 0 < n <= maximum or self.headers.get("Transfer-Encoding"):
                 raise ValueError("size")
             raw = self.rfile.read(n)
             if len(raw) != n:
                 raise ValueError("partial")
-            if self.path == RELAY_PATH:
+            if self.path in (RELAY_PATH, SESSION_PATH):
                 self.handle_relay(raw)
             elif self.path == "/context":
                 self.server.store.observe_context(json.loads(raw))
@@ -792,7 +855,7 @@ class DeskHandler(BaseHTTPRequestHandler):
                 self.reply(204)
             else:
                 self.handle_interaction(raw)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             self.reply(400)
         except OSError:
             # Claude can terminate its waiting hook when the terminal handles it first.
@@ -802,17 +865,23 @@ class DeskHandler(BaseHTTPRequestHandler):
         key, device = self.server.interaction_key, self.server.device
         nonce = self.headers.get("X-Agent-Desk-Nonce", "")
         supplied = self.headers.get("X-Agent-Desk-MAC", "")
-        if (key is None or not device or not REQUEST_ID.fullmatch(nonce) or not MAC.fullmatch(supplied)
-                or not hmac.compare_digest(supplied, interaction_mac(key, "team-request", nonce, raw))):
+        session = self.path == SESSION_PATH
+        scope = "claude" if session else "team"
+        if (key is None or (not session and not device) or not REQUEST_ID.fullmatch(nonce)
+                or not MAC.fullmatch(supplied)
+                or not hmac.compare_digest(supplied, interaction_mac(key, scope + "-request", nonce, raw))):
             self.reply(403)
             return
-        result = device.relay.exchange(nonce, json.loads(raw), self.server.store.personal.refresh)
+        if session:
+            result = self.server.sessions.exchange(nonce, json.loads(raw), self.peer_open)
+        else:
+            result = device.relay.exchange(nonce, json.loads(raw), self.server.store.personal.refresh)
         body = usb_json(result)
-        self.reply(200, body, "application/json", interaction_mac(key, "team-result", nonce, body))
+        self.reply(200, body, "application/json", interaction_mac(key, scope + "-result", nonce, body))
 
     def handle_interaction(self, raw):
         key, device = self.server.interaction_key, self.server.device
-        if key is None or not device or not device.interaction_ready():
+        if self.server.plugin_ready or key is None or not device or not device.interaction_ready():
             self.reply(204)
             return
         nonce = self.headers.get("X-Agent-Desk-Nonce", "")
@@ -821,7 +890,11 @@ class DeskHandler(BaseHTTPRequestHandler):
                 or not hmac.compare_digest(supplied, interaction_mac(key, "request", nonce, raw))):
             self.reply(403)
             return
-        result = device.interactions.wait(json.loads(raw), device.interaction_ready, self.peer_open)
+        request = json.loads(raw)
+        if isinstance(request, dict) and self.server.uses_plugin(request.get("session_id")):
+            self.reply(204)
+            return
+        result = device.interactions.wait(request, device.interaction_ready, self.peer_open)
         if self.peer_open():
             if result is None:
                 self.reply(204)
@@ -843,9 +916,17 @@ class DeskHandler(BaseHTTPRequestHandler):
             value = summary_only(self.server.store.snapshot())
         elif self.path == "/api/v1/personal":
             value = self.server.store.personal.summary(self.server.store, self.server.device)
+            if self.server.interaction_key:
+                value["claude"].update(mode="interaction", history=self.server.claude_history,
+                                       user_plugin=self.server.plugin_ready)
+                value["usb"]["interaction"] = bool(self.server.device and self.server.device.interaction_ready())
         elif self.path == "/diagnostics":
             value = self.server.store.diagnostics()
             value["usb"] = self.server.device.diagnostics() if self.server.device else None
+            value["version"] = VERSION
+            value["claude_mode"] = "interaction"
+            value["claude_plugin"] = self.server.plugin_ready
+            value["claude_history"] = self.server.claude_history
             value["native_hooks"] = bool(self.server.native and self.server.native.listener.is_alive())
         elif self.path == "/device":
             value = self.server.device.status() if self.server.device else None
@@ -864,8 +945,7 @@ def native_hook_path():
 
 def hook_arguments(agent, port):
     if agent == "claude" and os.name == "nt" and native_hook_path().is_file():
-        # Keep the portable bridge's argv so moved and upgraded installations
-        # can replace their managed hooks without identifying them by directory.
+        # Compatibility client for old sessions and the optional status line.
         return [str(native_hook_path()), "hook", "--agent", agent, "--port", str(port)]
     entry = "hook" if getattr(sys, "frozen", False) else str(HERE / "desk_hook.py")
     return [str(Path(sys.executable).resolve()), entry, "--agent", agent, "--port", str(port)]
@@ -878,36 +958,6 @@ POWERSHELL_ARGUMENT = re.compile(r"'((?:[^']|'')*)'")
 def powershell_command(args):
     quoted = ["'" + re.sub(POWERSHELL_APOSTROPHE, r"\g<0>\g<0>", arg) + "'" for arg in args]
     return "& " + " ".join(quoted)
-
-
-def context_command(args):
-    if os.name == "nt":
-        # System32/bash.exe can be the WSL launcher even without Git Bash.
-        git_bash = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
-        if not (shutil.which("git") or os.environ.get("CLAUDE_CODE_GIT_BASH_PATH") or git_bash.is_file()):
-            return powershell_command(args)
-        args = [arg.replace("\\", "/") for arg in args]
-    return shlex.join(args)
-
-
-PRE_TOOL_MATCHER = "^(?!(?:" + "|".join(LOG_TOOLS) + ")$).+"
-
-
-def settings(port=47824):
-    executable, *args = hook_arguments("claude", port)
-    handler = {"type": "command", "command": executable, "args": args}
-    # Finish sending the two final notices before the CLI reaps async children.
-    # They never wait for a device or return a decision. Keep slower Python
-    # fallbacks asynchronous on Windows when no native client is installed.
-    sync_end = os.name != "nt" or Path(executable).name.casefold() == "agentdeskhook.exe"
-    hooks = {event: [{"hooks": [{**handler, "timeout": 2,
-                                 "async": not (sync_end and event in ("Stop", "SessionEnd"))}]}]
-             for event in CLAUDE_EVENTS}
-    hooks["PreToolUse"][0]["matcher"] = PRE_TOOL_MATCHER
-    interaction = {**handler, "args": [*args, "--interaction"], "timeout": 30}
-    hooks["PermissionRequest"].append({"matcher": "|".join(APPROVAL_TOOLS), "hooks": [interaction.copy()]})
-    hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [interaction.copy()]})
-    return {"hooks": hooks}
 
 
 def codex_approval_settings(port=47824):
@@ -942,40 +992,22 @@ def registration_arguments(handler):
         return []
 
 
-def matches_registration(candidate, generated):
-    if (generated.get("matcher") == PRE_TOOL_MATCHER and isinstance(candidate, dict)
-            and "matcher" not in candidate):
-        # Older versions used an unfiltered PreToolUse handler. The strict
-        # handler comparison below still protects other commands and matchers.
-        candidate = {**candidate, "matcher": PRE_TOOL_MATCHER}
-    if (not isinstance(candidate, dict) or candidate.keys() != generated.keys()
-            or candidate.get("matcher") != generated.get("matcher")):
+def matches_registration(candidate):
+    # Only the explicit Codex export still writes a registration file.
+    if (not isinstance(candidate, dict) or set(candidate) != {"hooks"}
+            or not isinstance(candidate["hooks"], list) or len(candidate["hooks"]) != 1):
         return False
-    handlers = candidate.get("hooks")
-    if not isinstance(handlers, list) or len(handlers) != 1 or not isinstance(handlers[0], dict):
-        return False
-    previous, current = handlers[0], generated["hooks"][0]
-    # Claude registrations may predate async or explicitly set it to false.
-    # Still require our exact matcher, timeout, executable and argument list.
-    optional = {"async"} if "args" in current else set()
-    if (previous.keys() - optional != current.keys() - optional
-            or not isinstance(previous.get("async", False), bool)
-            or previous["type"] != current["type"]
-            or previous["timeout"] != current["timeout"]):
+    previous = candidate["hooks"][0]
+    if (not isinstance(previous, dict) or set(previous) != {"type", "command", "timeout"}
+            or previous["type"] != "command" or previous["timeout"] != 1):
         return False
     args = registration_arguments(previous)
-    expected = registration_arguments(current)
-    agent = "claude" if "args" in current else "codex"
-    if (len(args) != len(expected) or len(args) < 6 or not all(isinstance(arg, str) for arg in args)
-            or args[2:5] != ["--agent", agent, "--port"] or not args[5].isdecimal()
-            or args[6:] != expected[6:]):
+    if (len(args) != 6 or args[2:5] != ["--agent", "codex", "--port"] or not args[5].isdecimal()
+            or not Path(args[0]).is_absolute()):
         return False
-    executable, entry = Path(args[0]), Path(args[1])
-    if not executable.is_absolute():
-        return False
+    entry = Path(args[1])
     if args[1] == "hook":
-        return (executable.name.casefold() == "agentdeskbridge.exe" or
-                (agent == "claude" and executable.name.casefold() == "agentdeskhook.exe"))
+        return Path(args[0]).name.casefold() == "agentdeskbridge.exe"
     return entry.is_absolute() and entry.parent.name == "bridge" and entry.name == "desk_hook.py"
 
 
@@ -984,28 +1016,13 @@ def merge_hook_groups(current, registration, source):
         raise ValueError(f"Invalid hooks file: {source}")
     hooks = current.setdefault("hooks", {})
     changed = False
-    # New installs need no status-line process. Only relocate our exact old
-    # companion, never install over a user's script or a missing status line.
-    if "statusLine" in current and "SessionStart" in registration["hooks"]:
-        start = registration["hooks"]["SessionStart"][0]
-        existing = hooks.get("SessionStart", [])
-        if isinstance(existing, list):
-            for group in existing:
-                if matches_registration(group, start):
-                    args = registration_arguments(group["hooks"][0])
-                    if current["statusLine"] == {"type": "command", "command": context_command([*args, "--context"])}:
-                        replacement = context_command([*registration_arguments(start["hooks"][0]), "--context"])
-                        if replacement != current["statusLine"]["command"]:
-                            current["statusLine"] = {"type": "command", "command": replacement}
-                            changed = True
-                        break
     for event, groups in registration["hooks"].items():
         existing = hooks.setdefault(event, [])
         if not isinstance(existing, list):
             raise ValueError(f"Invalid {event} hooks in {source}")
         for group in groups:
             matches = [i for i, candidate in enumerate(existing)
-                       if candidate == group or matches_registration(candidate, group)]
+                       if candidate == group or matches_registration(candidate)]
             if not matches:
                 existing.append(group)
                 changed = True
@@ -1032,47 +1049,21 @@ def claude_config_dir():
 
 def follow_session_names(store, codex, claude, stopped):
     while not stopped.is_set():
-        codex_names = codex.poll() if store.session_ids("codex") else {}
-        claude_names = claude.poll(store.session_ids("claude"))
+        codex_names = codex.poll() if codex and store.session_ids("codex") else {}
+        claude_names = claude.poll(store.session_ids("claude")) if claude else {}
         store.update_session_names({**codex_names, **claude_names})
         stopped.wait(5)
 
 
-def plan_user_hooks(port, *, claude_only=False):
-    claude_home = claude_config_dir()
-    registrations = {claude_home.resolve() / "settings.json": settings(port)}
-    if not claude_only:
-        registrations[codex_sessions_dir().parent.resolve() / "hooks.json"] = codex_approval_settings(port)
-    plans = []
-    for path, registration in registrations.items():
-        original = read_optional(path)
-        current = json.loads(original) if original is not None else {}
-        if merge_hook_groups(current, registration, path):
-            plans.append((path, original, current))
-    return tuple(registrations), plans
-
-
-def user_hooks_configured(port):
-    _, plans = plan_user_hooks(port)
-    return not plans
-
-
-def install_user_hooks(port, *, claude_only=False):
-    paths, plans = plan_user_hooks(port, claude_only=claude_only)
-    for path, original, current in plans:
-        if read_optional(path) != original:
-            raise ValueError(f"Settings changed during setup: {path}. Run setup again.")
-        if original is not None:
-            backup = path.with_name(path.name + ".agent-desk.bak")
-            try:
-                fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
-                pass
-            else:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(original)
-        write_atomic(path, current)
-    return paths
+def migrate_claude_hooks():
+    ready, count, backup = migrate(claude_config_dir())
+    if count:
+        print(f"Moved Claude hooks to desk@agent-desk. Removed {count} legacy entries. Backup: {backup}")
+        print("Restart existing Claude Code sessions to unload the old hooks.", flush=True)
+    elif not ready:
+        print("Claude Code: install or update desk@agent-desk (user scope, 0.8+). "
+              "Existing hooks left unchanged.", flush=True)
+    return ready
 
 
 class DeskDevice:
@@ -1259,18 +1250,21 @@ def usb_json(value):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version=f"Agent Desk Bridge {VERSION}")
     p.add_argument("--port", type=int, default=47824)
     p.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     p.add_argument("--event-timeout", type=int, default=120)
     p.add_argument("--tool-timeout", type=int, default=TOOL_TIMEOUT,
                    help="Seconds to keep an unfinished Claude tool live (default 900, 0 disables extra time)")
     config = p.add_mutually_exclusive_group()
-    config.add_argument("--write-settings", type=Path, help="Only generate a Claude --settings file; no global config edit")
+    config.add_argument("--write-settings", type=Path, help=argparse.SUPPRESS)
     config.add_argument("--write-codex-hooks", type=Path, help="Merge the Codex approval hooks into the given hooks.json")
-    config.add_argument("--install-user-hooks", action="store_true",
-                        help="Merge Agent Desk hooks into the current user's Claude Code and Codex settings")
-    config.add_argument("--install-claude-hooks", action="store_true",
-                        help="Merge only the current user's Claude Code hooks, including USB interaction")
+    config.add_argument("--migrate-claude-hooks", action="store_true",
+                        help="Remove legacy Agent Desk hooks only after a user installation of desk@agent-desk 0.8+")
+    config.add_argument("--install-user-hooks", "--install-claude-hooks", dest="legacy_install",
+                        action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--claude-history", action="store_true",
+                   help="Opt in to local Claude transcript, title and usage scans (off by default)")
     p.add_argument("--simulator", type=Path, help="Run desktop renderer as a managed child")
     p.add_argument("--serial-port", help="Send live status over USB to an Agent Desk device, e.g. COM3")
     p.add_argument("--codex-auto", action=argparse.BooleanOptionalAction, default=False,
@@ -1280,9 +1274,7 @@ def main(argv=None):
     if not 1 <= args.port <= 65535 or not 10 <= args.event_timeout <= 86400 or not 0 <= args.tool_timeout <= 86400:
         p.error("port must be 1..65535, event timeout 10..86400, tool timeout 0..86400")
     if args.write_settings:
-        write_atomic(args.write_settings, settings(args.port))
-        print(str(args.write_settings.resolve()))
-        return 0
+        p.error("Use the desk@agent-desk Claude Code plugin. Bridge no longer generates --settings files.")
     if args.write_codex_hooks:
         try:
             write_codex_hooks(args.write_codex_hooks, args.port)
@@ -1290,35 +1282,39 @@ def main(argv=None):
             p.error(str(error))
         print(str(args.write_codex_hooks.resolve()))
         return 0
-    if args.install_user_hooks or args.install_claude_hooks:
+    if args.legacy_install or args.migrate_claude_hooks:
+        # Never register a new command, even through a historical shortcut.
+        if args.legacy_install:
+            print("Hook installation has moved to the Claude Code plugin. Checking migration only.")
         try:
-            for path in install_user_hooks(args.port, claude_only=args.install_claude_hooks):
-                print(path)
-        except (OSError, ValueError) as error:
+            return 0 if migrate_claude_hooks() else 1
+        except (OSError, ValueError, RecursionError) as error:
             p.error(str(error))
-        return 0
     if args.simulator and not args.simulator.is_file():
         p.error("Simulator executable missing. Run start-simulator.cmd first to build it.")
     device = DeskDevice(args.serial_port) if args.serial_port else None
-    daily_path = args.snapshot.with_name(args.snapshot.stem + "-completions.json")
+    daily_path = (args.snapshot.with_name(args.snapshot.stem + "-completions.json")
+                  if args.claude_history or args.codex_auto else None)
     store = DeskStore(args.event_timeout, daily_path=daily_path, history_ready=False, tool_timeout=args.tool_timeout)
     try:
         server = DeskServer(("127.0.0.1", args.port), store, device)
     except OSError:
         print(f"Cannot listen on 127.0.0.1:{args.port}; another bridge may already be running.", file=sys.stderr)
         return 1
+    server.claude_history = args.claude_history
     store.write_live_snapshot(args.snapshot)
     try:
         server.start_native()
     except OSError as error:
         print(f"Claude Code native hooks unavailable: {error}", file=sys.stderr, flush=True)
-    if device:
-        try:
-            key = secrets.token_bytes(32)
-            publish_interaction_key(args.port, key)
-            server.interaction_key = key
-        except OSError as error:
-            print(f"Claude Code interaction unavailable: {error}", file=sys.stderr, flush=True)
+    try:
+        key = secrets.token_bytes(32)
+        publish_interaction_key(args.port, key)
+        server.interaction_key = key
+    except OSError as error:
+        print(f"Claude Code interaction unavailable: {error}", file=sys.stderr, flush=True)
+    if server.interaction_key is not None:
+        server.check_migration()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     child = None
@@ -1328,21 +1324,23 @@ def main(argv=None):
                                         name="personal-desk", daemon=True)
     personal_watcher.start()
     codex_root = codex_sessions_dir() if args.codex_auto else None
+    claude_root = claude_config_dir() / "projects" if args.claude_history else None
     history_watcher = threading.Thread(target=follow_completions,
                                       args=(codex_root,
-                                            claude_config_dir() / "projects", store.observe_completions,
+                                            claude_root, store.observe_completions,
                                             store.completion_history_ready, watcher_stop),
                                       kwargs={"observe_usage": store.observe_token_usage,
                                               "claude_targets": store.claude_targets,
                                               "publish_claude": store.observe_claude_log,
                                               "codex_archive": codex_root.parent / "archived_sessions" if codex_root else None},
                                       name="daily-activity", daemon=True)
-    history_watcher.start()
     names_watcher = threading.Thread(target=follow_session_names,
-                                     args=(store, CodexSessionNames(codex_sessions_dir()),
-                                           ClaudeSessionNames(claude_config_dir() / "projects"), watcher_stop),
+                                     args=(store, CodexSessionNames(codex_root) if codex_root else None,
+                                           ClaudeSessionNames(claude_root) if claude_root else None, watcher_stop),
                                      name="session-names", daemon=True)
-    names_watcher.start()
+    if codex_root or claude_root:
+        history_watcher.start()
+        names_watcher.start()
     start = time.monotonic()
     print(f"Agent Desk live bridge: 127.0.0.1:{args.port}\nSnapshot: {args.snapshot.resolve()}", flush=True)
     try:
@@ -1362,6 +1360,8 @@ def main(argv=None):
         while not child or child.poll() is None:
             if args.duration and time.monotonic() - start >= args.duration:
                 break
+            if server.migration_requested.is_set():
+                server.check_migration()
             snapshot = store.write_live_snapshot(args.snapshot)
             store.flush_completions()
             if device:
@@ -1372,8 +1372,9 @@ def main(argv=None):
     finally:
         watcher_stop.set()
         personal_watcher.join(timeout=1)
-        history_watcher.join(timeout=3)
-        names_watcher.join(timeout=3)
+        if codex_root or claude_root:
+            history_watcher.join(timeout=3)
+            names_watcher.join(timeout=3)
         if codex_watcher:
             codex_watcher.join(timeout=3)
         if device:

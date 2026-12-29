@@ -174,7 +174,7 @@ class NativeHooks:
                 elif mode == b"C":
                     sample = context_sample(event)
                     self._ordered(created, lambda: self.server.store.observe_context(sample))
-                elif mode == b"I":
+                elif mode == b"I" and not self.server.plugin_ready:
                     self._interact(connection, event, signature, created)
         except (EOFError, OSError, ValueError, TypeError, RecursionError):
             # A malformed event or departing terminal must not stop the listener.
@@ -187,7 +187,8 @@ class NativeHooks:
         if not device or not device.interaction_ready():
             return
         request = interaction_request(event)
-        if not request or len(json.dumps(request, ensure_ascii=False).encode()) > INTERACTION_BODY_BYTES:
+        if (not request or self.server.uses_plugin(request["session_id"])
+                or len(json.dumps(request, ensure_ascii=False).encode()) > INTERACTION_BODY_BYTES):
             return
 
         def peer_open():

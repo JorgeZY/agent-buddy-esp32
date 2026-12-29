@@ -16,7 +16,7 @@
 2. 点 **选择固件** 或按 Ctrl+O，打开下载的整合包原 ZIP 或独立固件 ZIP。已有相同分区布局时选 **应用升级**。也可直接选择解压后的 `firmware/upgrade_0x10000/` 中的应用 BIN。核对文件、大小、地址和 SHA-256 前缀。
 3. 点 **检测设备**。检测会短暂重启屏幕，仅读取芯片、容量、分区和目标区域摘要。工具可以识别 ESP32-S3，屏幕型号和引脚配置需要自行核对。显示「所选内容已一致」时，可跳过刷写。
 4. 核对 COM 口、设备尾号和写入范围，点击 **备份并升级** 并确认。等到出现「写入与校验完成」，期间保持供电和 USB 连接。写后校验只确认 Flash 内容，仍需观察屏幕是否启动。必要时松开 BOOT 后短按 RST。
-5. 关闭刷写工具，按[桥接升级说明](bridge-windows.md#主要使用-claude-code-cli)完整替换桥接目录。使用 Claude Code 时，在新目录运行 `.\AgentDeskBridge.exe --install-claude-hooks`，重启 Claude Code，再启动桥接并选择串口。
+5. 关闭刷写工具，按[桥接升级说明](bridge-windows.md#主要使用-claude-code-cli)完整替换桥接目录。安装或更新用户级 `desk@agent-desk` 插件，启动桥接并选择串口。自动迁移完成后重启 Claude Code。
 
 ![从同一个发行 ZIP 选择应用升级或合并镜像](images/agent-desk-flasher-choice.png)
 

@@ -12,15 +12,15 @@ Agent Desk is a small desk display for Codex and Claude Code. A local Windows br
 
 **Update the display**　Extract the bundle, close the bridge and run `AgentDeskFlasher.exe`. The flasher starts with no firmware. Click **选择固件** to open the original bundle ZIP or the [firmware ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/agent-desk-jc4827w543c-firmware.zip). For a display with the same partition layout, choose **应用升级**, check the device and confirm the backup and upgrade. The [standalone flasher](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/AgentDeskFlasher.exe) also supports manual BIN, ZIP and JSON imports and custom addresses. [Flashing, backups and recovery](docs/flasher-windows.md)
 
-**Install or update the bridge**　Replace the entire `agent-desk-bridge` directory with the one in the bundle or the [bridge ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/agent-desk-bridge-windows-x64.zip). For Claude Code, run `.\AgentDeskBridge.exe --install-claude-hooks` in the new directory and restart Claude Code. Log-based estimates work with your existing `statusline.js`. To display the percentage from Claude’s status line, [connect the included helper](docs/bridge-windows.md#保留自己的-statuslinejs) or [download it separately](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/agent-desk-statusline.zip).
+**Interaction mode in 0.8**　Use the 0.8 Bridge and `desk@agent-desk` 0.8.0 or later. The v0.7.0 bundle above contains an older Bridge and compatible firmware. [Build the Bridge](docs/bridge-windows.md#从源码打包) or use the matching ZIP. [Upgrade steps](docs/bridge-windows.md#从旧版本升级)
 
 **Running from a fresh clone on Windows**　If the display already has the firmware you need, follow the [source bridge setup](docs/claude-code-live.md#从源码运行桥接). To update the display, [build the Agent Desk firmware](docs/claude-code-live.md#构建设备固件). The checked-in `firmware/app.bin` belongs to the original Agent Buddy.
 
 ## Read the display
 
 - **Select a session.** Each page shows up to three session cards. Multiple sessions in the same project get separate cards. Tap a card to switch the main panel, then swipe across the cards or use the header arrows to change pages. The bridge retains up to 30 session records.
-- **Follow progress.** The main panel shows the session name, elapsed time for the current turn, and current action. Unnamed sessions show their directory name. Pixel characters change with the client and state. A completed turn marks the end of the current reply. The timer freezes when the session stops sending updates for an extended period.
-- **Inspect tool calls.** Tap the details link. The updated bridge retains the five most recent Claude Code tool calls for the current turn. A new turn clears the list.
+- **Follow progress.** The main panel shows the project, elapsed time and current state. On a quiet turn the Bridge checks whether the original Claude process is still running.
+- **Review a request.** Tap **审批** or **回答**. Tool history, changed files and worker views remain available with legacy data and simulator examples.
 - **Hide offline sessions.** Use the header filter to show online sessions only. Switch back to all sessions to see offline records and their last observed durations.
 - **Hear session alerts.** With power disconnected, plug a compatible 8 Ω, 2 W two-pin passive speaker into `Speak`. Open **设置 → 声音** to preview the Codex and Claude chimes for requests, errors and completed turns. Volume starts at 25% and away mode mutes alerts by default. [Speaker setup](docs/使用手册.md#声音提醒)
 
@@ -28,25 +28,19 @@ Agent Desk is a small desk display for Codex and Claude Code. A local Windows br
 
 Swipe left or right on the main panel to cycle through sessions across pages. Swiping the bottom row changes pages while keeping the current session selected. Claude Code and Codex share the list. A four-character suffix distinguishes Claude terminals with the same name. Tap a running, waiting, or error count to cycle through matching sessions.
 
-| Current session | Context and compaction |
+| Tool approval | Question |
 | --- | --- |
-| ![Claude dashboard](simulator/docs/claude-dashboard.png) | ![Recent context percentages](simulator/docs/claude-usage.png) |
-| **Pixel team** | **Session street view** |
-| ![Agent tools and return states](simulator/docs/claude-squad.png) | ![Claude and Codex windows](simulator/docs/session-morning.png) |
+| ![Review one request](simulator/docs/claude-approval.png) | ![Answer on the device](simulator/docs/claude-question.png) |
 | **Away** | **While you were away** |
 | ![Elapsed time and live counts](simulator/docs/desk-away.png) | ![Review grouped by terminal](simulator/docs/desk-review.png) |
 
-Tap the character marked **小队** to inspect up to eight Claude subagents. Tap the **上下文** progress bar to see usage history. With only a Claude log, the device divides the latest input count, including cache reads and writes, by `1m` tokens. Tap `200k` in the detail view to change that estimate. The device remembers your choice. The detail view labels estimates with **估算**. A percentage reported by Claude’s status line takes priority. Codex estimates use the window size in its own log.
+Use `--claude-history` to enable local usage estimates. Tap **上下文** to see usage history. The default reference window is `1m` tokens and can be switched to `200k`. A percentage reported by Claude’s status line takes priority.
 
 **设置 → 街景** changes with local time. [Morning, noon, afternoon and night](docs/使用手册.md#会话街景) start at 06:00, 11:00, 14:00 and 18:00. Each window shows the session name or, if unnamed, the project. Tap a lit window to switch sessions.
 
 Select **设置 → 离席** to start a manual absence and **我回来了** to review it. For automatic detection, calibrate an LD2450 in **设置 → 雷达**. After a confirmed occupant leaves, a tracked exit takes about 5 seconds and a sustained loss of the target takes about 15 seconds. Returning to the seat opens the review. An empty seat at startup or a disconnected sensor cannot start an absence. **设置 → 回顾** reopens the review until you tap **完成**.
 
-| Tool results and durations | Files written this turn |
-| --- | --- |
-| ![Results matched to tool calls](simulator/docs/claude-tools.png) | ![Recent file writes](simulator/docs/claude-files.png) |
-
-Tap **详情** for the latest call. **工具记录** lists the last five Claude Code calls with results and reported durations. Tap a row to open just that call. **改动文件** shows up to five distinct paths from successful Claude Code writes this turn. When one session is visible, use the shortcut at the lower left. Tap **今日用量** or **TODAY** on the dashboard to open the 7-day or 30-day usage chart.
+When usage statistics are enabled, tap **今日用量** or **TODAY** on the dashboard to open the 7-day or 30-day usage chart.
 
 On a USB device with touch replies, **审批** and **回答** open the current request. **待处理** opens the queue. Use the original terminal for free text, unsupported requests and Codex approvals. [Claude Code setup and interaction](docs/claude-code-live.md#claude-code-待处理)
 
@@ -56,10 +50,10 @@ You need a Windows x64 computer, a USB data cable, and a JC4827W543C running **A
 
 1. Download and fully extract `agent-desk-bridge-windows-x64.zip`. Keep `AgentDeskBridge.exe`, `_internal/`, and the bundled `AgentDeskHook.exe` together. Older packages may only include the bridge and runtime. [Download the bridge](https://github.com/JorgeZY/agent-buddy-esp32/releases)
 2. Connect the device over USB and double-click `AgentDeskBridge.exe`. The bridge selects a single recognized ESP USB serial device automatically. If it shows a list, select the port or enter `R` to rescan.
-3. Enter `y` when prompted to install or refresh the user hooks. Setup preserves custom status lines and leaves an empty status line unset. Restart Claude Code, then open a session in any project to send events. To see Codex approval prompts, review and trust the hooks in desktop **Settings → Hooks** or CLI `/hooks`.
+3. Install or update the user-scoped `desk@agent-desk` plugin. The Bridge checks for the installed plugin, backs up existing settings and removes only its legacy Claude hooks. Restart Claude Code and check `/desk:device`.
 4. Keep the bridge window open. `Agent Desk USB connected on COM…` confirms that the device answered the bridge. Press `Ctrl+C` to exit.
 
-To select a port explicitly, run the command below from the extracted folder and replace `COM5` with the port shown in Windows Device Manager. On first use, you can run `--install-user-hooks` separately to register the hooks. Changing COM ports only requires a bridge restart. [Portable bridge guide](docs/bridge-windows.md)
+To select a port explicitly, replace `COM5` with the port shown in Windows Device Manager.
 
 ```powershell
 .\AgentDeskBridge.exe --serial-port COM5
@@ -69,8 +63,8 @@ To select a port explicitly, run the command below from the extracted folder and
 
 ```mermaid
 flowchart LR
-    Claude["Claude Code session events"] --> Native["AgentDeskHook.exe"]
-    Native -->|Local named pipe| Bridge["Agent Desk bridge"]
+    Claude["Claude Code sessions"] --> Plugin["desk plugin"]
+    Plugin -->|Signed loopback HTTP| Bridge["Agent Desk Bridge"]
     Approval["Codex approval events"] --> Hook["Codex hooks"]
     Hook -->|Local HTTP| Bridge
     Logs["Local Codex session logs"] --> Bridge
@@ -78,11 +72,9 @@ flowchart LR
     Bridge -->|JSON snapshot| Sim["Desktop simulator"]
 ```
 
-Claude Code hooks are merged into `~/.claude/settings.json`. Codex approval hooks are merged into `~/.codex/hooks.json`. Setup preserves other hooks and creates a `*.agent-desk.bak` backup the first time it changes an existing file. The user-level setup covers that user's local projects. Hooks store the executable's absolute path, so register them again if you move the extracted folder. [Hook configuration](docs/claude-code-live.md#windows-首次接入)
+The Claude Code plugin owns all hooks. Existing status lines, permissions, third-party hooks and Codex settings survive migration. Only touch approvals and questions wait for a device decision. If the Bridge is offline, Claude handles them locally.
 
-The Windows native client reports Claude status in the background. Only supported tool approvals and multiple-choice questions wait for a response. When the bridge is offline, the client exits immediately. If you upgrade the bridge from v0.5.0 or earlier, run `.\AgentDeskBridge.exe --install-claude-hooks` and restart Claude Code.
-
-Regular Codex activity comes from local session logs. Codex hooks and the Python fallback use `127.0.0.1:47824`. The bridge uses hashed session identifiers, reads session names from locally saved titles, and limits and redacts tool-call previews. The portable bridge writes its snapshot to `%LOCALAPPDATA%\AgentDesk\desk-live.json` by default. [Snapshot fields and redaction](docs/claude-code-live.md#数据与范围)
+The default mode tracks sessions without collecting tool history, worker activity or compaction events. Use `--claude-history` to enable local transcript statistics and `--codex-auto` for optional Codex tracking. The portable Bridge writes `%LOCALAPPDATA%\AgentDesk\desk-live.json`. [Data scope](docs/claude-code-live.md#数据与范围)
 
 ## Troubleshooting
 
