@@ -83,6 +83,25 @@ bool live_source_accept(live_source_t *source, agent_model_t *model, agent_model
         }
     }
     expire_interactions(incoming, now);
+    /* A draft has a local cursor independent of the Hub's incoming/replied
+     * notice. Opening and closing the preview must not ring a second time. */
+    agent_hub_t *hub = &incoming->hub;
+    const agent_hub_t *previous = &model->hub;
+    if (hub->available && previous->available && !strcmp(hub->stream, previous->stream)) {
+        const agent_hub_question_t *current = agent_hub_find(hub, HUB_IN, previous->draft);
+        if (!strcmp(hub->notice, previous->notice) && current &&
+            (current->op == HUB_OP_REVIEW || current->op == HUB_OP_LOADING))
+            strcpy(hub->draft, previous->draft);
+        for (unsigned i = 0; i < hub->size[HUB_IN] && i < AGENT_HUB_LIMIT; ++i) {
+            const agent_hub_question_t *q = &hub->rows[HUB_IN][i];
+            if (q->op != HUB_OP_REVIEW) continue;
+            const agent_hub_question_t *old = agent_hub_find(previous, HUB_IN, q->key);
+            if (old && old->op != HUB_OP_REVIEW && old->op != HUB_OP_LOADING) {
+                strcpy(hub->draft, q->key);
+                break;
+            }
+        }
+    }
     /* Compare the two existing buffers before replacing the stable model.
      * Startup and recovery after a lost lease only establish a baseline. */
     if (source->has_snapshot && !source->stale && now < source->expires_ms)

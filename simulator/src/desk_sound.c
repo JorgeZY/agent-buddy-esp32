@@ -72,6 +72,9 @@ desk_sound_events_t desk_sound_changes(const agent_model_t *before, const agent_
         if (q && q->stage == HUB_OPEN) events |= DESK_NEW_QUESTION;
         if (a && a->stage == HUB_REPLIED) events |= DESK_NEW_ANSWER;
     }
+    if (hub->available && old_hub->available && !after->interaction_count && hub->draft[0] &&
+        !strcmp(old_hub->stream, hub->stream) && strcmp(old_hub->draft, hub->draft))
+        events |= DESK_NEW_ANSWER;
     for (size_t i = 0; i < agent_model_session_count(after); ++i) {
         const agent_session_t *s = &after->sessions[i];
         if (!s->session_id[0] || !strncmp(s->session_id, "offline-", 8)) continue;

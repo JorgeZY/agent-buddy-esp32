@@ -14,6 +14,8 @@ v0.5.2 固件可通过板载功放区分 Codex 和 Claude 的待确认、出错�
 
 v0.6.0 加入只读的[个人 API 与问答](team-hub.md)，通过同一个 Bridge 和 USB 连接显示来访者、目标 Agent、职责和问题进度。团队功能由本人配对启用。
 
+v0.7.0 可在 Claude Code 原主会话单独开启 `/desk:control on`，用 Agent Desk 确认开始、逐页查看答复和来源、确认发送。工具审批继续单独处理。
+
 ## 后续方向
 
 - **回到原窗口**。从屏幕定位电脑上的 Codex 对话或 Claude Code 终端，取决于桥接能否稳定识别对应窗口。

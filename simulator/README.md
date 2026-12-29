@@ -257,3 +257,7 @@ python3 simulator/scripts/generate_fonts.py --check
 
 - [Linux 模拟器验收记录](docs/validation.md)
 - [Windows 模拟器和桥接验收记录](docs/windows-validation.md)
+
+## 小屏问答测试
+
+`hub-device-tests` 使用正式 LVGL 页面和指针事件验证确认开始、翻页、来源、退回、重放防护和确认发送。测试数据只在本机内存中。设置 `AGENT_HUB_CAPTURES` 为已有目录可保存 PPM 截图。用 `ctest --test-dir simulator/build -R hub-device-flow --output-on-failure` 单独运行。`--wire` 只供隔离的跨仓库测试使用，普通模拟器不向真实服务提交操作。

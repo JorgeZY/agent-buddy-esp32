@@ -28,6 +28,7 @@ from claude_names import ClaudeSessionNames
 from codex_desk import CodexSessionNames, codex_sessions_dir, follow_recent
 from desk_daily import DailyCompletions, follow_completions
 from desk_detail import display_preview
+from desk_relay import DeskRelay, RELAY_BYTES, RELAY_PATH
 from desk_personal import PersonalDesk, summary_only, titles_only, without_visitors
 from desk_studio import ClaudeStudio, WORKER_EVENTS, WORKER_LIMIT, percentage
 from desk_hook import CLAUDE_EVENTS, CODEX_STALE_EVENT, LOG_TOOLS, accepts_event, limited
@@ -771,17 +772,19 @@ class DeskHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             self.reply(403); return
-        if self.path not in ("/hook", "/context", "/interaction"):
+        if self.path not in ("/hook", "/context", "/interaction", RELAY_PATH):
             self.reply(404); return
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            maximum = INTERACTION_BODY_BYTES if self.path == "/interaction" else 4096
+            maximum = {"/interaction": INTERACTION_BODY_BYTES, RELAY_PATH: RELAY_BYTES}.get(self.path, 4096)
             if not 0 < n <= maximum or self.headers.get("Transfer-Encoding"):
                 raise ValueError("size")
             raw = self.rfile.read(n)
             if len(raw) != n:
                 raise ValueError("partial")
-            if self.path == "/context":
+            if self.path == RELAY_PATH:
+                self.handle_relay(raw)
+            elif self.path == "/context":
                 self.server.store.observe_context(json.loads(raw))
                 self.reply(204)
             elif self.path == "/hook":
@@ -794,6 +797,18 @@ class DeskHandler(BaseHTTPRequestHandler):
         except OSError:
             # Claude can terminate its waiting hook when the terminal handles it first.
             pass
+
+    def handle_relay(self, raw):
+        key, device = self.server.interaction_key, self.server.device
+        nonce = self.headers.get("X-Agent-Desk-Nonce", "")
+        supplied = self.headers.get("X-Agent-Desk-MAC", "")
+        if (key is None or not device or not REQUEST_ID.fullmatch(nonce) or not MAC.fullmatch(supplied)
+                or not hmac.compare_digest(supplied, interaction_mac(key, "team-request", nonce, raw))):
+            self.reply(403)
+            return
+        result = device.relay.exchange(nonce, json.loads(raw), self.server.store.personal.refresh)
+        body = usb_json(result)
+        self.reply(200, body, "application/json", interaction_mac(key, "team-result", nonce, body))
 
     def handle_interaction(self, raw):
         key, device = self.server.interaction_key, self.server.device
@@ -1074,6 +1089,7 @@ class DeskDevice:
         self.report = None
         self.next_probe = 0
         self.interactions = DeskInteractions()
+        self.relay = DeskRelay()
         self.recovering = False
         self.boot_until = None
         self.recoveries = self.io_errors = 0
@@ -1135,6 +1151,12 @@ class DeskDevice:
                 self.interactions.disconnect()
             capabilities = self.report[1].split()
             entries = self.interactions.display_entries() if supports_interactions else []
+            controls = ("TEAM_OPS=1" in capabilities and "TEAM_FEED=2" in capabilities
+                        and "TEAM=1" in capabilities and "LIVE=1" in capabilities
+                        and not self.recovering and self.status() and not entries
+                        and "feed" in snapshot.get("team", {}))
+            if not controls:
+                self.relay.disconnect()
             # The screen is optional. Never trade a permission prompt, local
             # event history or a recovery frame for a remote inbox preview.
             if "team" in snapshot and ("TEAM=1" not in capabilities or not self.status()
@@ -1149,7 +1171,16 @@ class DeskDevice:
                     team = titles_only(team)
                 if "TEAM_PEER=1" not in capabilities:
                     team = without_visitors(team)
+                if controls:
+                    team = self.relay.project(team, complete.splitlines())
                 snapshot = {**snapshot, "team": team}
+                if controls:
+                    snapshot = limit_tool_history(snapshot, USB_LINE_BYTES)
+                    # A preview is all-or-nothing. Fall back to a passive screen
+                    # instead of losing local sessions or truncating a reply.
+                    if len(usb_json(snapshot)) + 1 > USB_LINE_BYTES:
+                        self.relay.disconnect()
+                        snapshot.pop("team")
             if "token_history" in snapshot and "MODEL_TOKEN_HISTORY=1" not in capabilities:
                 snapshot = snapshot.copy()
                 snapshot.pop("token_history")
@@ -1214,6 +1245,7 @@ class DeskDevice:
         self.ready = False
         self.recovering = False
         self.boot_until = None
+        self.relay.disconnect()
         self.interactions.disconnect()
         self.link.close()
         self.received = b""

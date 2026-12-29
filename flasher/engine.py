@@ -15,7 +15,7 @@ from typing import Callable, Literal, Protocol
 from flasher.images import (BAUDS, FLASH_SIZE, MAX_FLASH, TABLE, TABLE_SIZE,
                             Blocked, Part, Plan, sha, size_text)
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 Mode = Literal["probe", "external", "backup"]
 
 

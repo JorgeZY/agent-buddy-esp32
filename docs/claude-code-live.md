@@ -138,7 +138,7 @@ USB 桥接同步电脑的本地时间与时区，设备在保持供电时可以�
 
 ### 团队问答
 
-v0.6.0 可选接入[个人 API 与小镇问答](team-hub.md)。配对后 Bridge 在后台读取授权范围内的摘要。固件在 `DESK/1` 上用 `TEAM=1 TEAM_FEED=2 TEAM_DESC=1 TEAM_PEER=1` 表示支持待办、双向问题、职责和来访头像。触摸计数及坐标独立放在 `TOUCH/1` 行，以便旧 Bridge 继续识别最长 512 字节的主报告。
+v0.7.0 可选接入[个人 API 与小镇问答](team-hub.md)。配对后 Bridge 在后台读取授权范围内的摘要。固件在 `DESK/1` 上用 `TEAM=1 TEAM_FEED=2 TEAM_DESC=1 TEAM_PEER=1` 表示支持待办、双向问题、职责和来访头像。支持触屏处理的设备另报 `TEAM_OPS=1`。在原项目会话输入 `/desk:control on` 后，`team <一次性凭证> start|review|close|send` 交给本机插件核验，和工具审批的 `interaction` 行分开。触摸计数及坐标独立放在 `TOUCH/1` 行，以便旧 Bridge 继续识别最长 512 字节的主报告。
 
 ### 声音诊断
 
@@ -148,7 +148,7 @@ v0.6.0 可选接入[个人 API 与小镇问答](team-hub.md)。配对后 Bridge 
 
 | 命令 | 返回内容 |
 | --- | --- |
-| `ping` | `DESK/1` 中的 `FW=0.6.0` 和 `SPK`。缺少这两个标记时检查固件版本。 |
+| `ping` | `DESK/1` 中的 `FW=0.7.0` 和 `SPK`。缺少这两个标记时检查固件版本。 |
 | `sound` | `SOUND/1` 报告音量 `VOL`、总静音 `MUTE`、三类开关 `WAIT` / `ERROR` / `DONE`、离席静音 `QUIET_AWAY`、播放计数 `PLAYS` 和驱动错误码 `ERR`。正常为 `SPK=1 ERR=0`。 |
 | `sound test` | 用当前音量试听 Codex 本轮结束音。`TEST=queued` 表示已提交，`TEST=skipped` 表示音量为 0、被静音或驱动不可用。稍后再发 `sound` 检查 `PLAYS` 是否增加。 |
 

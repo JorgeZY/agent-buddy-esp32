@@ -489,11 +489,63 @@ static void hub_frames(agent_model_t *model, agent_model_t *scratch)
     }
 }
 
+static void draft_frames(agent_model_t *model)
+{
+    char error[256], pixels[257];
+    memset(pixels, 'c', 256);
+    pixels[256] = '\0';
+    static char frame[32768], text[16007];
+    const char *form =
+        "{\"generated_at_ms\":1234,\"sessions\":["
+        "{\"agent\":\"claude\",\"session_id\":\"aa\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"claude\",\"session_id\":\"bb\",\"state\":\"idle\",\"connected\":true,\"demo\":false},"
+        "{\"agent\":\"claude\",\"session_id\":\"cc\",\"state\":\"idle\",\"connected\":true,\"demo\":false}],"
+        "\"team\":{\"v\":1,\"pending\":0,\"slots\":[],\"feed\":{\"stream\":\"1111111111111111\","
+        "\"notice\":\"\", \"%s\":[{\"key\":\"3333333333333333\",\"agent\":\"A\","
+        "\"stage\":\"%s\",\"peer\":\"Lin\",\"topic\":\"Short\",\"avatar\":\"%s\","
+        "\"op\":{\"action\":\"%s\",\"ticket\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}],\"%s\":[],"
+        "\"review\":{\"ticket\":\"%s\",\"send\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
+        "\"answer\":\"%s\",\"source\":\"Docs\"}}}}";
+    const char *cases[][5] = {
+        {"in","working","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","A\\nB\\tC"},
+        {"in","working","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab","mismatch"},
+        {"in","working","review","aa","short"},
+        {"in","working","start","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","wrong action"},
+        {"in","open","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","not read"},
+        {"out","working","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","outgoing"},
+        {"in","working","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","hidden\\u0000tail"},
+        {"in","working","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","invalid\\u202e"},
+        {"in","working","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",""},
+        {"in","working","review","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",NULL},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const char *const *v = cases[i];
+        memset(text, 'x', 4001);
+        text[4001] = '\0';
+        int n = snprintf(frame, sizeof(frame), form, v[0], v[1], pixels, v[2],
+                         !strcmp(v[0],"in") ? "out" : "in", v[3], v[4] ? v[4] : text);
+        CHECK(n > 0 && (size_t)n < sizeof(frame));
+        CHECK(agent_source_parse_live_frame(model, frame, 40, NULL, error, sizeof(error)));
+        CHECK(model->sessions[0].connected);
+        if (!i) {
+            CHECK(model->hub.available && !strcmp(model->hub.review.answer, "A\nB\tC"));
+            CHECK(agent_hub_allows(&model->hub, model->hub.review.send, "send"));
+            CHECK(!agent_hub_allows(&model->hub, model->hub.review.ticket, "send"));
+        } else CHECK(!model->hub.available && !model->hub.review.send[0]);
+    }
+    for (int i = 0; i < 4000; ++i) memcpy(text + 4 * i, "\xf0\x9f\x8c\x99", 4);
+    text[16000] = '\0';
+    snprintf(frame, sizeof(frame), form, "in", "working", pixels, "review", "out", cases[0][3], text);
+    CHECK(agent_source_parse_live_frame(model, frame, 50, NULL, error, sizeof(error)));
+    CHECK(model->hub.available && !strcmp(model->hub.review.answer, text));
+}
+
 int main(void)
 {
     static agent_model_t model, original;
     char error[512];
     live_source_t source;
+    draft_frames(&original);
     hub_frames(&model, &original);
     staged_live_frames(&model, &original);
     tool_history(&model);

@@ -1020,6 +1020,11 @@ static void on_open(lv_event_t *event)
 
 void agent_ui_open_street(agent_ui_t *ui) { open_view(ui, DESK_CITY); }
 static void show_clock(agent_ui_t *ui, clock_mode_t mode);
+void agent_ui_set_hub_callback(agent_ui_t *ui, desk_hub_callback_t callback, void *context)
+{
+    if (ui) desk_views_set_hub_callback(ui->views, callback, context);
+}
+
 void agent_ui_open_hub(agent_ui_t *ui)
 {
     if (agent_ui_clock_visible(ui)) show_clock(ui, CLOCK_HIDDEN);

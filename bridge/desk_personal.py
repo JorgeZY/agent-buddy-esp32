@@ -214,6 +214,7 @@ class PersonalDesk:
         root = Path(os.environ.get("TEAM_HUB_HOME") or Path.home() / ".agent-desk")
         self.path = path or root / "desk-link.json"
         self._lock = threading.Lock()
+        self._refresh = threading.Event()
         self._clock = clock
         self._request = request
         self._state, self._team, self._at = "unpaired", None, 0
@@ -230,7 +231,14 @@ class PersonalDesk:
                 return "offline", None
             return self._state, self._team
 
+    def refresh(self):
+        self._refresh.set()
+
     def poll(self):
+        if self._refresh.is_set():
+            self._refresh.clear()
+            if self._state != "revoked":
+                self._next = 0
         try:
             if not self.path.exists():
                 self._source = None
@@ -284,6 +292,7 @@ class PersonalDesk:
         feed = "TEAM=1" in fields and "TEAM_FEED=2" in fields
         return {"v": 1, "claude": counts, "usb": {"live": "LIVE=1" in fields, "team": "TEAM=1" in fields,
                                                  "feed": feed, "descriptions": feed and "TEAM_DESC=1" in fields,
+                                                 **({"control": True} if feed and "TEAM_OPS=1" in fields else {}),
                                                  "portraits": "TEAM=1" in fields and "TEAM_PEER=1" in fields},
                 "team": {"state": state, "pending": team["pending"] if team else 0,
                          "topics": bool(team and "feed" in team)}}

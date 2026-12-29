@@ -42,6 +42,8 @@ typedef struct {
 } desk_host_t;
 
 desk_views_t *desk_views_create(lv_obj_t *parent, const desk_host_t *host);
+typedef bool (*desk_hub_callback_t)(void *context, const char *ticket, const char *action);
+void desk_views_set_hub_callback(desk_views_t *views, desk_hub_callback_t callback, void *context);
 void desk_views_destroy(desk_views_t *views);
 desk_page_t desk_views_page(const desk_views_t *views);
 bool desk_views_has_review(const desk_views_t *views);

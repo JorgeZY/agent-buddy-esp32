@@ -147,8 +147,22 @@ typedef struct {
     char role[81];
     bool visible;
 } agent_hub_visitor_t;
+typedef enum {
+    HUB_OP_NONE, HUB_OP_START, HUB_OP_REVIEW, HUB_OP_STARTING, HUB_OP_STARTED,
+    HUB_OP_LOADING, HUB_OP_SENDING, HUB_OP_SENT, HUB_OP_FAILED, HUB_OP_QUEUE, HUB_OP_QUEUED, HUB_OP_COUNT
+} agent_hub_op_t;
+
+#define AGENT_HUB_TICKET 33
+/* Only one full draft is held at a time, in the existing PSRAM arenas. */
+typedef struct {
+    char ticket[AGENT_HUB_TICKET], send[AGENT_HUB_TICKET];
+    char answer[4000 * 4 + 1], source[300 * 4 + 1];
+} agent_hub_review_t;
+
 typedef struct {
     char key[17], peer[81], role[81], topic[241];
+    agent_hub_op_t op;
+    char ticket[AGENT_HUB_TICKET];
     char mission[961]; /* role description at the time of delegation, up to 240 UTF-8 characters */
     uint8_t avatar[128];
     agent_hub_visitor_t visitor;
@@ -170,6 +184,8 @@ typedef struct {
     char stream[17], notice[17];
     uint8_t size[HUB_SIDES];
     agent_hub_question_t rows[HUB_SIDES][AGENT_HUB_LIMIT];
+    char draft[17];
+    agent_hub_review_t review;
 } agent_hub_t;
 
 static inline const agent_hub_question_t *agent_hub_find(const agent_hub_t *hub,
@@ -179,6 +195,29 @@ static inline const agent_hub_question_t *agent_hub_find(const agent_hub_t *hub,
     for (unsigned i = 0; i < hub->size[side] && i < AGENT_HUB_LIMIT; ++i)
         if (!strcmp(hub->rows[side][i].key, key)) return &hub->rows[side][i];
     return NULL;
+}
+
+/* Serial actions carry only a one-use capability. Check the current live
+ * frame again at the output boundary, not just the row that received touch. */
+static inline bool agent_hub_allows(const agent_hub_t *hub, const char *ticket, const char *action)
+{
+    if (!hub->available || !hub->stream[0] || !ticket || !action ||
+        strlen(ticket) != AGENT_HUB_TICKET - 1 || strspn(ticket, "0123456789abcdef") != AGENT_HUB_TICKET - 1)
+        return false;
+    const agent_hub_review_t *view = &hub->review;
+    for (unsigned i = 0; i < hub->size[HUB_IN] && i < AGENT_HUB_LIMIT; ++i) {
+        const agent_hub_question_t *q = &hub->rows[HUB_IN][i];
+        if (q->stage > HUB_WORKING) continue;
+        if (view->send[0]) {
+            if (q->stage == HUB_WORKING && q->op == HUB_OP_REVIEW && view->answer[0] &&
+                !strcmp(q->ticket, view->ticket) && !strcmp(ticket, view->send))
+                return !strcmp(action, "send") || !strcmp(action, "close");
+        } else if (!strcmp(ticket, q->ticket)) {
+            return ((q->op == HUB_OP_START || q->op == HUB_OP_QUEUE) && !strcmp(action, "start")) ||
+                   (q->op == HUB_OP_REVIEW && q->stage == HUB_WORKING && !strcmp(action, "review"));
+        }
+    }
+    return false;
 }
 
 typedef struct {

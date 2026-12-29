@@ -311,6 +311,15 @@ bool sendInteraction(void *, const char *id, const char *action, const uint8_t *
     Serial.write(reinterpret_cast<const uint8_t *>(line), (size_t)length) == (size_t)length;
 }
 
+bool sendHubAction(void *, const char *ticket, const char *action) {
+  if (!touchReady || !Serial || live.stale || nowMs() >= live.expires_ms ||
+      model->interaction_count || !agent_hub_allows(&model->hub, ticket, action)) return false;
+  char line[64];
+  int length = snprintf(line, sizeof(line), "\nteam %s %s\n", ticket, action);
+  return length > 0 && (size_t)length < sizeof(line) && Serial.availableForWrite() >= length &&
+    Serial.write(reinterpret_cast<const uint8_t *>(line), (size_t)length) == (size_t)length;
+}
+
 void printStatus() {
   Serial.printf("DESK/1 PSRAM=%u GT911=%u FLUSH=%lu LIVE=%u SELECTED=%u",
                 (unsigned)ESP.getPsramSize(), (unsigned)touchReady, (unsigned long)flushCount,
@@ -335,8 +344,8 @@ void printStatus() {
                 ui ? agent_ui_idle_seconds(ui) : 0U,
                 panelGammaEnabled ? AGENT_PANEL_GAMMA_X100 : 100U, ui && touchReady ? " INTERACTION=1" : "");
   // Keep DESK/1 under the 512-byte limit of existing bridges.
-  Serial.printf(" TEAM=1 TEAM_FEED=2 TEAM_DESC=1 TEAM_PEER=1 FW=0.6.0 RADAR=%s RADAR_AUTO=%u RADAR_TARGETS=%u AWAY=%u SPK=%u\n",
-                RadarStates[radar.presence], (unsigned)(ui && agent_ui_radar_auto(ui)),
+  Serial.printf(" TEAM=1 TEAM_FEED=2 TEAM_DESC=1 TEAM_PEER=1 TEAM_OPS=%u FW=0.7.0 RADAR=%s RADAR_AUTO=%u RADAR_TARGETS=%u AWAY=%u SPK=%u\n",
+                (unsigned)(ui && touchReady), RadarStates[radar.presence], (unsigned)(ui && agent_ui_radar_auto(ui)),
                 (unsigned)radar.targets, (unsigned)(ui && agent_ui_page(ui) == DESK_AWAY),
                 (unsigned)(speakerError() == ESP_OK));
   // Counters grow over time. Keep them out of the bounded capability line.
@@ -534,7 +543,10 @@ void setup() {
     touchReadTimer = lv_indev_get_read_timer(pointer);
   }
   ui = agent_ui_create(lv_screen_active(), model);
-  if (ui && touchReady) agent_ui_set_interaction_callback(ui, sendInteraction, nullptr);
+  if (ui && touchReady) {
+    agent_ui_set_interaction_callback(ui, sendInteraction, nullptr);
+    agent_ui_set_hub_callback(ui, sendHubAction, nullptr);
+  }
   restorePreferences();
   lv_refr_now(display);
   digitalWrite(Backlight, HIGH);

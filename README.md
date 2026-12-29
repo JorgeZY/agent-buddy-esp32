@@ -6,13 +6,13 @@ Agent Desk 是给 Codex 和 Claude Code 用的桌面状态屏。Windows 上的�
 
 ![Agent Desk 桌面模拟器预览](simulator/docs/preview.png)
 
-**[Claude Code 个人 API 与小镇问答](docs/team-hub.md)**　打开「设置 → 问答」，看同事本人或他指定的 Agent 带着问题来访。小屏并排显示送信者与被问的 Agent，可点开查看角色介绍和进度。新问题和答复各有提示音与信封动画。团队功能需要所在团队提供 TeamHub 和 Claude Code 插件，默认关闭。
+**[Claude Code 原会话与小镇问答](docs/team-hub.md)**　同事发来问题后，在小屏点「确认并开始」。对应的项目会话会自动起草答复。收到提醒后可逐页查看正文和来源，只有点「确认发送」才会发给对方。首次配对后，在每个需要响应的原会话输入 `/desk:control on`。默认关闭。
 
-**[Windows v0.6.0](https://github.com/JorgeZY/agent-buddy-esp32/releases/tag/windows-v0.6.0)**　[下载 Windows x64 整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.6.0/agent-desk-jc4827w543c-windows-x64.zip) · [SHA-256 校验清单](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.6.0/SHA256SUMS.txt)。启用问答需同时更新桥接和屏幕固件。仅查看本机会话可以继续使用 v0.5.2 桥接。
+**[Windows v0.7.0](https://github.com/JorgeZY/agent-buddy-esp32/releases/tag/windows-v0.7.0)**　[下载 Windows x64 整合包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/agent-desk-jc4827w543c-windows-x64.zip) · [SHA-256 校验清单](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/SHA256SUMS.txt)。触屏处理需同步更新 TeamHub、插件、桥接和屏幕固件。仅查看本机会话可以继续使用 v0.5.2 桥接。
 
-**更新屏幕**　完整解压整合包，退出旧桥接，启动根目录的 `AgentDeskFlasher.exe`。刷写工具不内置固件。点「选择固件」打开下载的整合包原 ZIP 或[独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.6.0/agent-desk-jc4827w543c-firmware.zip)。已有相同分区布局的屏幕选「应用升级」，检测设备后再备份并升级。[单文件刷写工具](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.6.0/AgentDeskFlasher.exe) 也支持手动导入 BIN、ZIP、JSON 和自定义写入地址。[刷写、备份与恢复](docs/flasher-windows.md)
+**更新屏幕**　完整解压整合包，退出旧桥接，启动根目录的 `AgentDeskFlasher.exe`。刷写工具不内置固件。点「选择固件」打开下载的整合包原 ZIP 或[独立固件 ZIP](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/agent-desk-jc4827w543c-firmware.zip)。已有相同分区布局的屏幕选「应用升级」，检测设备后再备份并升级。[单文件刷写工具](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/AgentDeskFlasher.exe) 也支持手动导入 BIN、ZIP、JSON 和自定义写入地址。[刷写、备份与恢复](docs/flasher-windows.md)
 
-**安装或更新桥接**　[单独下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.6.0/agent-desk-bridge-windows-x64.zip) 或使用整合包里的 `agent-desk-bridge`。完整替换旧目录。使用 Claude Code 时，在新目录运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。原有 `statusline.js` 可以保留，桥接默认从本机日志估算上下文。需要显示状态栏上报值时，按[接入说明](docs/bridge-windows.md#保留自己的-statuslinejs)使用随包的脚本，也可[单独下载](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.6.0/agent-desk-statusline.zip)。
+**安装或更新桥接**　[单独下载桥接包](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/agent-desk-bridge-windows-x64.zip) 或使用整合包里的 `agent-desk-bridge`。完整替换旧目录。使用 Claude Code 时，在新目录运行 `.\AgentDeskBridge.exe --install-claude-hooks` 并重启 Claude Code。原有 `statusline.js` 可以保留，桥接默认从本机日志估算上下文。需要显示状态栏上报值时，按[接入说明](docs/bridge-windows.md#保留自己的-statuslinejs)使用随包的脚本，也可[单独下载](https://github.com/JorgeZY/agent-buddy-esp32/releases/download/windows-v0.7.0/agent-desk-statusline.zip)。
 
 **换电脑后从 Git 源码运行**　屏幕已运行所需版本时，按[源码桥接步骤](docs/claude-code-live.md#从源码运行桥接)配置新电脑即可。需要更新屏幕时，按[编译和刷写说明](docs/claude-code-live.md#构建设备固件)生成 Agent Desk 镜像。仓库根目录的 `firmware/app.bin` 属于原版 Agent Buddy。
 

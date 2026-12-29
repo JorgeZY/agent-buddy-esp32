@@ -1,4 +1,5 @@
 #include "desk_views.h"
+#include "desk_draft.h"
 #include "agent_ui.h"
 #include "utf8.h"
 #include <stdio.h>
@@ -83,6 +84,12 @@ struct desk_views {
     uint32_t revision, pressed_revision;
     desk_review_t review;
     agent_hub_t hub;
+    desk_hub_callback_t hub_action;
+    void *hub_context;
+    desk_draft_t draft;
+    char chosen[AGENT_HUB_TICKET];
+    char guarded[AGENT_HUB_TICKET], dismissed[AGENT_HUB_TICKET];
+    uint64_t guard_until;
     hub_portrait_t portraits[AGENT_HUB_SLOTS];
     uint8_t side, toast_side, toast_frame, about;
     uint16_t continuation;
@@ -1065,7 +1072,7 @@ static void draw_review(desk_views_t *v, lv_layer_t *l)
     }
 }
 
-/* The Hub is a read-only surface. Reuse the three existing ARGB sprite buffers
+/* Reuse the three existing ARGB sprite buffers
  * instead of keeping another full screen or allocating a canvas per letter. */
 static const char *const hub_names[HUB_STAGE_COUNT] = {
     "待确认", "已确认", "处理中", "已答复", "已完成", "已婉拒", "已撤回", "已过期"
@@ -1124,6 +1131,8 @@ static void hub_sprites(desk_views_t *v)
 {
     const agent_hub_t *hub = &v->hub;
     if (!hub->stream[0]) {
+        v->draft.count = 0;
+        v->chosen[0] = '\0';
         for (unsigned i = 0; i < hub->count; ++i) {
             const agent_hub_slot_t *slot = &hub->slots[i];
             hub_pair(v, i, &slot->visitor, slot->avatar, slot->visitor.visible ? 3 : 4);
@@ -1137,10 +1146,20 @@ static void hub_sprites(desk_views_t *v)
     if (q) {
         v->index = (uint8_t)((q - hub->rows[v->side]) / 3);
         hub_layout(v, q);
+        if (v->side == HUB_IN && q->op == HUB_OP_REVIEW && !strcmp(q->ticket, v->chosen) &&
+            !strcmp(q->ticket, hub->review.ticket) && hub->review.send[0] && v->hub_action) {
+            if (!v->draft.count && !desk_draft_layout(&v->draft, &hub->review, v->host.font))
+                v->draft.count = 0;
+        } else {
+            v->draft.count = 0;
+            if (q->op != HUB_OP_LOADING && strcmp(v->chosen, q->ticket)) v->chosen[0] = '\0';
+        }
         hub_pair(v, 0, &q->visitor, q->avatar, 3);
         return;
     }
     v->question[0] = '\0';
+    v->chosen[0] = '\0';
+    v->draft.count = 0;
     v->about = 0;
     v->scene.page = v->index;
     for (unsigned i = 0; i < 3 && v->index * 3u + i < n; ++i) {
@@ -1222,6 +1241,80 @@ static void hub_layout(desk_views_t *v, const agent_hub_question_t *q)
     v->scene.page = v->about - 1;
 }
 
+static void draw_draft(desk_views_t *v, lv_layer_t *l, const agent_hub_question_t *q)
+{
+    const desk_draft_t *d = &v->draft;
+    const agent_hub_review_t *view = &v->hub.review;
+    bool source = d->page >= d->source;
+    bool last = d->page + 1 == d->count;
+    uint32_t accent = source ? GOLD : MINT;
+    const lv_font_t *font = v->host.font;
+    caption(l, 12, 7, 88, 34, source ? 0x493B2E : 0x253D3A, 7, font, accent,
+            source ? "答复来源" : "答复预览");
+    char title[180];
+    snprintf(title, sizeof(title), "%s → %s", q->role, q->peer);
+    if (lv_text_get_width(title, (uint32_t)strlen(title), font, 0) <= 265)
+        fitted(v, l, 112, 14, 265, PAPER, L, title);
+    else {
+        /* Always show the recipient, even when both names are 20 Han glyphs. */
+        rect(l, 12, 7, 374, 34, source ? 0x493B2E : 0x253D3A, 7);
+        snprintf(title, sizeof(title), "%s %s", source ? "来源" : "发给", q->peer);
+        fitted(v, l, 19, 14, 362, PAPER, L, title);
+    }
+    controls(v, l, "返回", false);
+    rect(l, 12, 48, 456, 163, 0x332E37, 9);
+    const char *p = (source ? view->source : view->answer) + d->offset[d->page];
+    char line[DESK_DRAFT_LINE_BYTES];
+    for (unsigned i = 0; *p && i < DESK_DRAFT_LINES; ++i) {
+        p = desk_draft_line(p, font, line, NULL);
+        label(l, 25, 56 + 21 * (int)i, 430, font, PAPER, L, line);
+    }
+    if (d->page) caption(l, 12, 219, 124, 44, 0x473B4C, 8, font, PAPER, "上一页");
+    else if (d->escaped) box_text(l, 12, 219, 124, 44, font, GOLD, C, "缺字显示编码");
+    else box_text(l, 12, 219, 124, 44, font, DIM, C, "仅本机可见");
+    char pages[24];
+    snprintf(pages, sizeof(pages), "%u / %u", (unsigned)d->page + 1, (unsigned)d->count);
+    /* The send target never shares the next-page or open-preview hitbox. */
+    if (last) {
+        caption(l, 144, 219, 118, 44, MINT, 8, font, INK, "确认发送");
+        box_text(l, 277, 219, 191, 44, font, DIM, C, pages);
+    } else {
+        box_text(l, 155, 219, 170, 44, font, DIM, C, pages);
+        caption(l, 344, 219, 124, 44, 0x473B4C, 8, font, PAPER,
+                d->page + 1 == d->source ? "查看来源" : "下一页");
+    }
+}
+
+static const char *op_name(agent_hub_op_t op)
+{
+    static const char *const states[HUB_OP_COUNT] = {
+        "", "", "待审核", "唤醒中", "已唤醒", "读取中", "发送中", "已发送", "未确认", "会话忙", "排队中"
+    };
+    return op < HUB_OP_COUNT ? states[op] : "";
+}
+
+static void draw_action(desk_views_t *v, lv_layer_t *l, const agent_hub_question_t *q)
+{
+    const lv_font_t *font = v->host.font;
+    const bool review = q->op == HUB_OP_REVIEW;
+    const bool busy = q->op == HUB_OP_QUEUE;
+    if (review || busy || q->op == HUB_OP_START) {
+        uint32_t color = review ? MINT : GOLD;
+        rect(l, 16, 212, 448, 48, 0x332E37, 9);
+        rect(l, 33, 232, 8, 8, color, 2);
+        fitted(v, l, 54, 226, 196, color, L,
+               review ? "答复待审核" : busy ? "原会话忙碌" : q->stage == HUB_OPEN ? "等待确认" : "继续原会话");
+        caption(l, 265, 212, 199, 48, color, 8, font, INK,
+                review ? "查看答复" : busy ? "确认排队" : q->stage == HUB_OPEN ? "确认并开始" : "重新唤醒");
+    } else {
+        const bool failed = q->op == HUB_OP_FAILED;
+        const char *message = failed ? "操作未确认，请核对最新状态" :
+                              q->op == HUB_OP_QUEUED ? "已排队，等待原会话空闲" :
+                              q->op == HUB_OP_STARTED ? "已唤醒原会话，正在起草" : op_name(q->op);
+        caption(l, 16, 212, 448, 48, 0x332E37, 9, font, failed ? RED : MINT, message);
+    }
+}
+
 static void hub_detail(desk_views_t *v, lv_layer_t *l, const agent_hub_question_t *q)
 {
     uint32_t accent = hub_colors[q->stage];
@@ -1282,7 +1375,9 @@ static void hub_detail(desk_views_t *v, lv_layer_t *l, const agent_hub_question_
         p = hub_line(v, p, 424, line);
         fitted(v, l, 30, top + 22 * i, 424, PAPER, L, line);
     }
-    if (q->stage <= HUB_DONE) {
+    if (!sent && v->hub_action && q->op != HUB_OP_NONE) {
+        draw_action(v, l, q);
+    } else if (q->stage <= HUB_DONE) {
         for (int i = 0; i < 5; ++i) {
             int x = 58 + 91 * i;
             uint32_t color = i < (int)q->stage ? MINT : i == (int)q->stage ? accent : 0x5A5162;
@@ -1302,7 +1397,11 @@ static void draw_questions(desk_views_t *v, lv_layer_t *l)
 {
     const agent_hub_t *h = &v->hub;
     const agent_hub_question_t *q = agent_hub_find(h, v->side, v->question);
-    if (q) { hub_detail(v, l, q); return; }
+    if (q) {
+        if (v->draft.count) draw_draft(v, l, q);
+        else hub_detail(v, l, q);
+        return;
+    }
     char text[200];
     for (int side = 0; side < HUB_SIDES; ++side) {
         bool active = v->side == side;
@@ -1322,8 +1421,10 @@ static void draw_questions(desk_views_t *v, lv_layer_t *l)
         q = &h->rows[v->side][pos];
         uint32_t accent = hub_colors[q->stage];
         int y = 49 + 73 * (int)i;
-        bool current = q->stage == (v->side == HUB_OUT ? HUB_REPLIED : HUB_OPEN);
-        bool active = !strcmp(q->key, h->notice) && current;
+        bool draft = q->op == HUB_OP_REVIEW;
+        if (draft) accent = MINT;
+        bool current = draft || q->stage == (v->side == HUB_OUT ? HUB_REPLIED : HUB_OPEN);
+        bool active = !strcmp(q->key, draft ? h->draft : h->notice) && current;
         rect(l, 12, y, 456, 65, current ? 0x42303D : 0x332E37, 8);
         int hop = active && v->frame % 6 < 2 ? 2 : 0;
         int left = 84;
@@ -1359,7 +1460,8 @@ static void draw_questions(desk_views_t *v, lv_layer_t *l)
             snprintf(text, sizeof(text), "%s", q->peer);
         fitted(v, l, left, y + 9, 356 - left, current ? (v->side == HUB_OUT ? MINT : CORAL) : DIM, L, text);
         fitted(v, l, left, y + 35, 356 - left, PAPER, L, q->topic);
-        fitted(v, l, 365, y + 10, 80, accent, C, hub_names[q->stage]);
+        const char *status = op_name(q->op);
+        fitted(v, l, 365, y + 10, 80, accent, C, *status ? status : hub_names[q->stage]);
         for (unsigned k = 0; k < 5; ++k)
             block(l, 372 + 14 * (int)k, y + 41, 11, 4, q->stage <= HUB_DONE && k <= q->stage ? accent : 0x5D5060);
         chevron(l, 448, y + 16, 14, 32, DIM, true);
@@ -1636,6 +1738,13 @@ void desk_views_update(desk_views_t *v, uint64_t now, int minute, const char *da
     v->next.theme = theme;
     if (v->page == DESK_HUB) {
         const agent_hub_t *hub = &v->host.model->hub;
+        if (!hub->available && v->host.model->interaction_count) {
+            /* A pending local permission has priority. Return to its entry
+             * point without opening, selecting or answering any request. */
+            ++v->revision;
+            close_view(v, AGENT_SESSION_LIMIT);
+            return;
+        }
         if (v->initial || memcmp(&v->hub, hub, sizeof(*hub))) {
             v->scene = v->next;
             if (strcmp(v->hub.stream, hub->stream)) {
@@ -1643,6 +1752,7 @@ void desk_views_update(desk_views_t *v, uint64_t now, int minute, const char *da
                 v->side = !hub->size[HUB_IN] && hub->size[HUB_OUT] ? HUB_OUT : HUB_IN;
                 v->index = 0;
             }
+            if (memcmp(&v->hub.review, &hub->review, sizeof(hub->review))) v->draft.count = 0;
             v->hub = *hub;
             for (unsigned d = 0; d < HUB_SIDES; ++d)
                 if (v->hub.size[d] > AGENT_HUB_LIMIT) v->hub.size[d] = 0;
@@ -1656,7 +1766,8 @@ void desk_views_update(desk_views_t *v, uint64_t now, int minute, const char *da
             if (!v->hub.size[v->side]) invalidate(v, 208, 82, 64, 52);
             else for (unsigned i = 0; i < 3; ++i) {
                 int pos = v->index * 3 + (int)i;
-                if (pos < v->hub.size[v->side] && !strcmp(v->hub.rows[v->side][pos].key, v->hub.notice))
+                if (pos < v->hub.size[v->side] && (!strcmp(v->hub.rows[v->side][pos].key, v->hub.notice) ||
+                    !strcmp(v->hub.rows[v->side][pos].key, v->hub.draft)))
                     invalidate(v, 16, 51 + (int)i * 73, 100, 60);
             }
         }
@@ -1737,12 +1848,61 @@ static void turn_page(desk_views_t *v, bool forward)
     refresh(v);
 }
 
+void desk_views_set_hub_callback(desk_views_t *v, desk_hub_callback_t callback, void *context)
+{
+    if (!v) return;
+    v->hub_action = callback;
+    v->hub_context = context;
+}
+
+static bool hub_submit(desk_views_t *v, const char *ticket, const char *action)
+{
+    if (!v->hub_action || v->host.model->interaction_count ||
+        strcmp(v->hub.stream, v->host.model->hub.stream) ||
+        !agent_hub_allows(&v->host.model->hub, ticket, action)) return false;
+    return v->hub_action(v->hub_context, ticket, action);
+}
+
+static bool hit(lv_point_t p, lv_point_t press, int x, int y, int w, int h)
+{
+    return p.x >= x && p.x < x+w && p.y >= y && p.y < y+h &&
+           press.x >= x && press.x < x+w && press.y >= y && press.y < y+h;
+}
+
+static void draft_input(desk_views_t *v, lv_point_t p, int dx, int dy)
+{
+    desk_draft_t *d = &v->draft;
+    bool swipe = LV_ABS(dx) >= 24 && LV_ABS(dx) > LV_ABS(dy);
+    if (!swipe && (LV_ABS(dx) >= 24 || LV_ABS(dy) >= 24)) return;
+    if (swipe ? dx > 0 : hit(p, v->press, 12, 219, 124, 44)) {
+        if (d->page) --d->page;
+    } else if (swipe ? dx < 0 : hit(p, v->press, 344, 219, 124, 44)) {
+        if (d->page + 1 < d->count) ++d->page;
+    } else if (hit(p, v->press, 394, 0, 86, 48)) {
+        desk_views_back(v);
+        return;
+    } else if (d->page + 1 == d->count && hit(p, v->press, 144, 219, 118, 44) &&
+               !memcmp(&v->hub.review, &v->host.model->hub.review, sizeof(v->hub.review)) &&
+               hub_submit(v, v->hub.review.send, "send")) {
+        d->count = 0;
+        v->chosen[0] = '\0';
+        strcpy(v->guarded, v->hub.review.ticket);
+        v->guard_until = v->now + 900;
+    } else return;
+    ++v->revision;
+    lv_obj_invalidate(v->surface);
+}
+
 void desk_views_back(desk_views_t *v)
 {
     if (!v || v->page == DESK_HOME) return;
     if (v->page == DESK_HUB && v->question[0]) {
-        if (v->about) v->about = 0;
+        if (v->draft.count) {
+            if (hub_submit(v, v->hub.review.send, "close")) strcpy(v->dismissed, v->hub.review.send);
+            v->draft.count = 0;
+        } else if (v->about) v->about = 0;
         else v->question[0] = '\0';
+        v->chosen[0] = '\0';
         v->initial = true;
         refresh(v);
         return;
@@ -1774,6 +1934,10 @@ static void input(lv_event_t *event)
     int dx = p.x - v->press.x, dy = p.y - v->press.y;
     if (v->page == DESK_HUB && v->hub.stream[0]) {
         if (v->pressed_revision != v->revision) return;
+        if (v->draft.count) {
+            draft_input(v, p, dx, dy);
+            return;
+        }
         if (LV_ABS(dx) >= 24 || LV_ABS(dy) >= 24) {
             if (LV_ABS(dx) > LV_ABS(dy)) {
                 if (v->about && v->scene.pages > 1) turn_page(v, dx < 0);
@@ -1794,6 +1958,20 @@ static void input(lv_event_t *event)
                 v->index = 0;
                 v->initial = true;
                 refresh(v);
+            }
+        } else if (v->side == HUB_IN && v->question[0] && !v->about &&
+                   hit(p, v->press, 265, 212, 199, 48)) {
+            const agent_hub_question_t *q = agent_hub_find(&v->hub, HUB_IN, v->question);
+            if (q && v->now < v->guard_until && !strcmp(v->guarded, q->ticket)) return;
+            if (q && q->op == HUB_OP_REVIEW) {
+                if (!strcmp(q->ticket, v->hub.review.ticket) || hub_submit(v, q->ticket, "review")) {
+                    strcpy(v->chosen, q->ticket);
+                    v->initial = true;
+                    refresh(v);
+                }
+            } else if (q && (q->op == HUB_OP_START || q->op == HUB_OP_QUEUE) && hub_submit(v, q->ticket, "start")) {
+                strcpy(v->guarded, q->ticket);
+                v->guard_until = v->now + 900;
             }
         } else if (v->question[0] && !v->about && v->expandable &&
                    p.y >= 48 && p.y < 127 && v->press.y >= 48 && v->press.y < 127) {
@@ -1860,7 +2038,12 @@ static void input(lv_event_t *event)
 static const agent_hub_question_t *notification(const desk_views_t *v)
 {
     const agent_hub_t *h = &v->host.model->hub;
-    if (!v->toast_key[0] || strcmp(h->notice, v->toast_key)) return NULL;
+    if (!v->toast_key[0]) return NULL;
+    if (v->toast_side == HUB_IN && !strcmp(h->draft, v->toast_key)) {
+        const agent_hub_question_t *draft = agent_hub_find(h, HUB_IN, h->draft);
+        return draft && draft->op == HUB_OP_REVIEW ? draft : NULL;
+    }
+    if (strcmp(h->notice, v->toast_key)) return NULL;
     const agent_hub_question_t *q = agent_hub_find(h, v->toast_side, v->toast_key);
     return q && q->stage == (v->toast_side == HUB_IN ? HUB_OPEN : HUB_REPLIED) ? q : NULL;
 }
@@ -1903,7 +2086,8 @@ static void draw_toast(lv_event_t *event)
     lv_area_t a;
     lv_obj_get_coords(v->toast, &a);
     bool answer = v->toast_side == HUB_OUT;
-    uint32_t color = answer ? MINT : GOLD;
+    bool draft = q->op == HUB_OP_REVIEW;
+    uint32_t color = answer || draft ? MINT : GOLD;
     int x = a.x1, y = a.y1;
     rect(l, x, y, 456, 64, color, 8);
     rect(l, x+2, y+2, 452, 60, 0x302835, 7);
@@ -1911,7 +2095,7 @@ static void draw_toast(lv_event_t *event)
     if (q->visitor.visible) delivery(v, l, x + 10, y + 10, answer);
     else envelope(l, x+16, y+23, v->toast_frame, answer ? 0x31977B : 0xE45632);
     char title[220];
-    snprintf(title, sizeof(title), "%s  ·  %s%s%s", answer ? "收到答复" : "新问题",
+    snprintf(title, sizeof(title), "%s  ·  %s%s%s", draft ? "答复待审核" : answer ? "收到答复" : "新问题",
              q->peer, !q->role[0] ? "" : answer ? "  /  " : " → ", q->role);
     fitted(v, l, x+left, y+9, 424-left, color, L, title);
     fitted(v, l, x+left, y+34, 424-left, PAPER, L, q->topic);
@@ -1941,9 +2125,19 @@ void desk_views_notify(desk_views_t *v, uint64_t now, bool allow, bool changed)
 {
     if (!v) return;
     const agent_hub_t *h = &v->host.model->hub;
+    /* The user can back out while the private preview is in flight. If it
+     * arrives after that, release it instead of blocking the next question. */
+    if (h->review.send[0] && v->hub_action && !v->host.model->interaction_count &&
+        (v->page != DESK_HUB || strcmp(v->chosen, h->review.ticket)) &&
+        strcmp(v->dismissed, h->review.send) && now >= v->guard_until &&
+        agent_hub_allows(h, h->review.send, "close") &&
+        v->hub_action(v->hub_context, h->review.send, "close")) {
+        strcpy(v->dismissed, h->review.send);
+    }
     if (changed && allow && v->page == DESK_HOME && h->available) {
-        v->toast_side = agent_hub_find(h, HUB_IN, h->notice) ? HUB_IN : HUB_OUT;
-        strcpy(v->toast_key, h->notice);
+        const char *notice = h->draft[0] ? h->draft : h->notice;
+        v->toast_side = agent_hub_find(h, HUB_IN, notice) ? HUB_IN : HUB_OUT;
+        strcpy(v->toast_key, notice);
         v->toast_begin = now;
         v->toast_frame = 255;
     }
@@ -2032,6 +2226,8 @@ void desk_views_open(desk_views_t *v, desk_page_t page, uint64_t now, int minute
     v->page = page;
     lv_obj_add_flag(v->toast, LV_OBJ_FLAG_HIDDEN);
     v->question[0] = '\0';
+    v->chosen[0] = '\0';
+    v->draft.count = 0;
     v->about = 0;
     if (page == DESK_HUB)
         v->side = !v->host.model->hub.size[HUB_IN] && v->host.model->hub.size[HUB_OUT] ? HUB_OUT : HUB_IN;

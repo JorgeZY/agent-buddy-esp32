@@ -40,7 +40,7 @@ foreach ($file in @('ld2450.c', 'ld2450.h', 'desk_speaker.cpp', 'desk_speaker.h'
 }
 Copy-Item -LiteralPath (Join-Path $project 'agent_desk_device/lv_conf.h') -Destination $libraries -Force
 Copy-Item -LiteralPath (Join-Path $project 'simulator/lv_conf.h') -Destination (Join-Path $libraries 'agent_lv_conf_common.h') -Force
-foreach ($file in @('agent_model.c', 'agent_model.h', 'agent_ui.c', 'agent_ui.h', 'desk_views.c', 'desk_views.h', 'desk_review.c', 'desk_review.h', 'agent_theme.c', 'agent_theme.h', 'agent_filter_labels.h',
+foreach ($file in @('agent_model.c', 'agent_model.h', 'agent_ui.c', 'agent_ui.h', 'desk_views.c', 'desk_views.h', 'desk_draft.c', 'desk_draft.h', 'desk_review.c', 'desk_review.h', 'agent_theme.c', 'agent_theme.h', 'agent_filter_labels.h',
                     'demo_source.c', 'demo_source.h', 'live_source.c', 'live_source.h', 'desk_sound.c', 'desk_sound.h', 'pixel_animation.c',
                     'pixel_animation.h', 'pixel_robot.h', 'utf8.c', 'utf8.h', 'agent_radar.h')) {
     Copy-Item -LiteralPath (Join-Path $project "simulator/src/$file") -Destination $source -Force

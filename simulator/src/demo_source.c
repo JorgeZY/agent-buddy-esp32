@@ -404,6 +404,58 @@ static void read_visitor(const cJSON *item, agent_hub_visitor_t *visitor, size_t
     }
 }
 
+static bool read_ticket(const cJSON *obj, const char *name, char *out)
+{
+    return read_string(obj, name, out, AGENT_HUB_TICKET, true) && lower_hex_id(out, AGENT_HUB_TICKET - 1);
+}
+
+static bool read_operation(const cJSON *op, agent_hub_question_t *row, const agent_hub_t *hub)
+{
+    static const char *const names[HUB_OP_COUNT] = {
+        "", "start", "review", "starting", "started", "loading", "sending", "sent", "failed", "queue", "queued"
+    };
+    char action[12];
+    if (!cJSON_IsObject(op) || !read_string(op, "action", action, sizeof(action), true)) return false;
+    unsigned k = 1;
+    while (k < HUB_OP_COUNT && strcmp(names[k], action)) ++k;
+    if (k == HUB_OP_COUNT) return false;
+    row->op = (agent_hub_op_t)k;
+    if (k != HUB_OP_START && k != HUB_OP_REVIEW && k != HUB_OP_QUEUE) return true;
+    if (row->stage > HUB_WORKING || (k == HUB_OP_REVIEW && row->stage != HUB_WORKING) ||
+        !row->role[0] || !read_ticket(op, "ticket", row->ticket)) return false;
+    for (unsigned i = 0; i < hub->size[HUB_IN]; ++i)
+        if (!strcmp(hub->rows[HUB_IN][i].ticket, row->ticket)) return false;
+    return true;
+}
+
+static bool read_draft_text(const cJSON *item, const char *name, char *out, size_t n, bool required)
+{
+    if (!read_string(item, name, out, n, required)) return false;
+    size_t count = 0;
+    for (const char *p = out; *p; ++count) {
+        uint32_t cp;
+        p += agent_utf8_next(p, &cp);
+        if ((cp < 32 && cp != '\n' && cp != '\t') || cp == 127 ||
+            (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)) return false;
+    }
+    return count <= (n - 1) / 4;
+}
+
+static bool read_hub_review(const cJSON *obj, agent_hub_t *hub)
+{
+    agent_hub_review_t *view = &hub->review;
+    if (!cJSON_IsObject(obj) || !read_ticket(obj, "ticket", view->ticket) ||
+        !read_ticket(obj, "send", view->send)) return false;
+    bool found = false;
+    for (unsigned i = 0; i < hub->size[HUB_IN]; ++i) {
+        const agent_hub_question_t *q = &hub->rows[HUB_IN][i];
+        if (!strcmp(q->ticket, view->send)) return false;
+        if (q->op == HUB_OP_REVIEW && !strcmp(q->ticket, view->ticket)) found = true;
+    }
+    return found && read_draft_text(obj, "answer", view->answer, sizeof(view->answer), true) &&
+           read_draft_text(obj, "source", view->source, sizeof(view->source), false);
+}
+
 static bool read_questions(agent_hub_t *out, const cJSON *feed)
 {
     static const char *const stages[HUB_STAGE_COUNT] = {
@@ -432,11 +484,14 @@ static bool read_questions(agent_hub_t *out, const cJSON *feed)
             while (k < HUB_STAGE_COUNT && strcmp(stages[k], stage)) ++k;
             if (k == HUB_STAGE_COUNT) return false;
             row->stage = (agent_hub_stage_t)k;
+            const cJSON *op = cJSON_GetObjectItemCaseSensitive(item, "op");
+            if (op && (side != HUB_IN || !read_operation(op, row, out))) return false;
             read_visitor(item, &row->visitor, sizeof(row->peer));
             ++out->size[side];
         }
     }
-    return true;
+    const cJSON *view = cJSON_GetObjectItemCaseSensitive(feed, "review");
+    return !view || read_hub_review(view, out);
 }
 
 static bool read_hub(agent_hub_t *out, const cJSON *hub)
